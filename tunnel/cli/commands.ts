@@ -4,6 +4,7 @@ import { createInterface } from "node:readline/promises";
 import { startAgent, type AgentState } from "./agent";
 import { ApiError, createApi, type ApiProject, type ApiUser } from "./api";
 import { formatRemaining } from "../shared/durations";
+import { explain, nextConfigMissesDevOrigins, type Diagnostic } from "./diagnose";
 import { detectProject, findLocalAddress } from "./local";
 import {
   accountKey,
@@ -587,6 +588,16 @@ export async function share(port: number, options: Options): Promise<number> {
   record("connecting"); // visible to `status` and to other terminals' same-port check right away
 
   // 6. Connect, print the URL, forward until stopped.
+  const previewHost = new URL(session.publicUrl).hostname;
+  // Each kind of problem is explained once per share (it would repeat for every request), never with request contents.
+  const explained = new Set<Diagnostic["kind"]>();
+  const onDiagnostic = (d: Diagnostic) => {
+    if (explained.has(d.kind)) return;
+    explained.add(d.kind);
+    const { message, hint } = explain(d, previewHost, port);
+    out(`  ${c.yellow("!")} ${message}`);
+    out(`    ${c.dim(hint)}`);
+  };
   let printed = false;
   let stopMessage: string | undefined;
   const agent = startAgent({
@@ -595,6 +606,7 @@ export async function share(port: number, options: Options): Promise<number> {
     localAddress,
     hostHeader: options.hostHeader,
     userAgent: USER_AGENT,
+    onDiagnostic,
     getConnectToken: async () => {
       if (firstToken) {
         const t = firstToken;
@@ -628,6 +640,13 @@ export async function share(port: number, options: Options): Promise<number> {
           else out(`  ${c.yellow("!")} Anyone with this link can open your app while sharing is on. Protect it with a password in the dashboard.`);
           out(`  ${c.dim(`Keep this window open while you share. Press Ctrl+C to stop sharing. To share another app, run \`${run("share <port>")}\` in a new terminal.`)}`);
           out();
+          const app = detectProject(process.cwd());
+          if (app.framework === "NEXTJS" && nextConfigMissesDevOrigins(app.root)) {
+            explained.add("next-dev-origin");
+            out(`  ${c.yellow("!")} Next.js in development needs to allow the preview's origin, or pages won't become interactive for visitors.`);
+            out(`    Add to next.config, then restart \`next dev\`:  allowedDevOrigins: ["${previewHost}"]`);
+            out();
+          }
         } else {
           out(`  ${c.green("●")} Reconnected — ${session.publicUrl}`);
         }

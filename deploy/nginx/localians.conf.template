@@ -10,9 +10,12 @@
 # exactly their current TLS/ALPN behaviour. No `default_server` either: unknown hosts still go to the
 # server's existing default site.
 
+# WebSocket upgrades get "Connection: upgrade"; plain requests get an empty Connection header, which keeps the
+# upstream keepalive pool in use (with "close", every asset request would open a new connection to the gateway —
+# dev servers such as Vite load a page as hundreds of separate module requests).
 map $http_upgrade $localians_connection_upgrade {
     default upgrade;
-    ''      close;
+    ''      "";
 }
 
 upstream localians_web {

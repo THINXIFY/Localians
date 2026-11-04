@@ -81,8 +81,8 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
   // Readiness: set when reports to the control plane start failing, cleared on the next success.
   let reportFailingSince: number | null = null;
   const tunnels = new Map<string, Tunnel>();
-  const tunnelRate = new RateLimiter(config.limits.requestsPerSecondPerTunnel);
-  const ipRate = new RateLimiter(config.limits.requestsPerSecondPerIp);
+  const tunnelRate = new RateLimiter(config.limits.requestsPerSecondPerTunnel, config.limits.burstPerTunnel);
+  const ipRate = new RateLimiter(config.limits.requestsPerSecondPerIp, config.limits.burstPerIp);
   const replay = new ReplayGuard();
   /** Sessions stopped by the control plane: refused at connect time even with a still-valid connect token. */
   const blockedSessions = new Map<string, number>();
@@ -139,6 +139,16 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
 
   // ---------------------------------------------------------------- helpers
 
+  /**
+   * The public host as the visitor's browser sent it, port included when it isn't the default (local setups), so
+   * X-Forwarded-Host matches the browser's Origin — frameworks compare the two (e.g. Next.js server actions).
+   */
+  function publicHost(req: http.IncomingMessage, hostname: string) {
+    const port = /:(\d{1,5})$/.exec(String(req.headers.host ?? "").trim())?.[1];
+    const standard = config.publicProto === "https" ? "443" : "80";
+    return port && port !== standard ? `${hostname}:${port}` : hostname;
+  }
+
   function parseHostname(raw: string | string[] | undefined) {
     if (typeof raw !== "string") return null;
     const match = /^([a-z0-9.-]{1,253})(?::(\d{1,5}))?$/.exec(raw.trim().toLowerCase());
@@ -175,6 +185,7 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
     res.writeHead(page.status, {
       ...GATEWAY_PAGE_HEADERS,
       "x-localians-gateway-error": kind,
+      ...(kind === "rate-limited" || kind === "busy" ? { "retry-after": "1" } : {}),
       ...(close ? { connection: "close" } : {}),
     });
     res.end(page.html);
@@ -381,8 +392,9 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
 
   function forwardHttp(req: http.IncomingMessage, res: http.ServerResponse, tunnel: Tunnel, hostname: string) {
     const started = Date.now();
-    const headers = sanitizeRequestHeaders(req.headers, { clientIp: clientIp(req), host: hostname, proto: config.publicProto });
-    headers[H.originalHost] = hostname;
+    const host = publicHost(req, hostname);
+    const headers = sanitizeRequestHeaders(req.headers, { clientIp: clientIp(req), host, proto: config.publicProto });
+    headers[H.originalHost] = host;
 
     let stream: http2.ClientHttp2Stream;
     try {
@@ -569,8 +581,9 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
     const blocked = accessBlock(req, tunnel);
     if (blocked) return writeRawError(socket, blocked);
 
-    const headers = sanitizeRequestHeaders(req.headers, { clientIp: clientIp(req), host: hostname, proto: config.publicProto });
-    headers[H.originalHost] = hostname;
+    const host = publicHost(req, hostname);
+    const headers = sanitizeRequestHeaders(req.headers, { clientIp: clientIp(req), host, proto: config.publicProto });
+    headers[H.originalHost] = host;
     headers[H.upgrade] = "websocket";
 
     let stream: http2.ClientHttp2Stream;

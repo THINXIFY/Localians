@@ -73,11 +73,12 @@ export async function startControlPlane() {
 
 /** A local "developer app" with HTTP and WebSocket endpoints. */
 export async function startLocalApp() {
-  const seen: { host?: string; xff?: string; forwarded?: string; cookie?: string; internal?: string; custom?: string }[] = [];
+  const seen: { host?: string; xff?: string; xfh?: string; forwarded?: string; cookie?: string; internal?: string; custom?: string }[] = [];
   const server = http.createServer(async (req, res) => {
     seen.push({
       host: req.headers.host,
       xff: req.headers["x-forwarded-for"] as string,
+      xfh: req.headers["x-forwarded-host"] as string,
       forwarded: req.headers.forwarded,
       cookie: req.headers.cookie,
       internal: req.headers["x-localians-upgrade"] as string,
@@ -119,6 +120,11 @@ export async function startLocalApp() {
       return res.end(Buffer.alloc(size, 97));
     }
     if (url.pathname === "/metrics") return res.writeHead(200).end("app metrics page");
+    if (url.pathname === "/redirect") {
+      // Absolute redirects built from the Host header (localhost:<port> after the CLI's Host rewrite), or elsewhere.
+      const to = url.searchParams.get("to") ?? `http://${req.headers.host}/landing?x=1#top`;
+      return res.writeHead(302, { location: to, "content-location": to }).end();
+    }
     res.writeHead(404).end("app 404");
   });
 

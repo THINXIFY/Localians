@@ -32,8 +32,15 @@ export type GatewayConfig = {
     responseTimeoutMs: number;
     /** Max idle time on a streaming body. */
     idleTimeoutMs: number;
+    /**
+     * Sustained request rates (token buckets). Dev servers load pages as bursts of many small requests — Vite serves
+     * every source module separately, so one page view can be hundreds or thousands of requests in a few seconds.
+     */
     requestsPerSecondPerTunnel: number;
     requestsPerSecondPerIp: number;
+    /** Requests allowed at once before the sustained rate applies (default: 2× the rate). */
+    burstPerTunnel?: number;
+    burstPerIp?: number;
   };
   heartbeatIntervalMs: number;
   pingTimeoutMs: number;
@@ -80,8 +87,10 @@ export function loadGatewayConfig(env: Env, readFile: (path: string) => string):
       maxResponseBytes: num(env.GATEWAY_MAX_RESPONSE_BYTES, 512 * 1024 * 1024),
       responseTimeoutMs: num(env.GATEWAY_RESPONSE_TIMEOUT_MS, 60_000),
       idleTimeoutMs: num(env.GATEWAY_IDLE_TIMEOUT_MS, 120_000),
-      requestsPerSecondPerTunnel: num(env.GATEWAY_RPS_PER_TUNNEL, 100),
-      requestsPerSecondPerIp: num(env.GATEWAY_RPS_PER_IP, 50),
+      requestsPerSecondPerTunnel: num(env.GATEWAY_RPS_PER_TUNNEL, 400),
+      requestsPerSecondPerIp: num(env.GATEWAY_RPS_PER_IP, 200),
+      burstPerTunnel: num(env.GATEWAY_BURST_PER_TUNNEL, 4000),
+      burstPerIp: num(env.GATEWAY_BURST_PER_IP, 2000),
     },
     heartbeatIntervalMs: num(env.GATEWAY_HEARTBEAT_MS, 20_000),
     pingTimeoutMs: num(env.GATEWAY_PING_TIMEOUT_MS, 10_000),

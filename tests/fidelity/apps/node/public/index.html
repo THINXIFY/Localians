@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fidelity Node app</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/gz.js"></script>
+  </head>
+  <body>
+    <section data-testid="hero"><h1 class="styled-marker">Fidelity hero</h1><img data-testid="hero-image" src="/hero.png" width="128" height="128" alt="Hero" /></section>
+    <section data-testid="items-section"><ul data-testid="items"></ul></section>
+    <section data-testid="form-section">
+      <form id="echo"><input name="name" value="visitor" /><button type="submit" data-testid="echo-submit">Send</button><output data-testid="echo-reply"></output></form>
+    </section>
+    <section data-testid="events-section"><p data-testid="events"></p></section>
+    <section data-testid="ws-section"><p data-testid="ws"></p></section>
+    <section data-testid="time-section"><p data-testid="hydrated"></p></section>
+    <section data-testid="login-section"><form method="post" action="/login"><button type="submit" data-testid="login">Sign in</button></form></section>
+    <script src="/app.js"></script>
+  </body>
+</html>

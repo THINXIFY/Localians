@@ -287,6 +287,27 @@ describe("forwarding through a live tunnel", () => {
     expect(res.body.equals(body)).toBe(true);
   });
 
+  it("turns redirects to the app's own localhost origin into relative ones, and leaves others alone", async () => {
+    const own = await publicRequest(gatewayPort, tunnel.host, "/redirect");
+    expect(own.status).toBe(302);
+    expect(own.headers.location).toBe("/landing?x=1#top"); // not http://localhost:<port>/… — the visitor's own machine
+    expect(own.headers["content-location"]).toBe("/landing?x=1#top");
+    for (const to of [`https://127.0.0.1:${app.port}/a`, `http://[::1]:${app.port}/b`]) {
+      expect((await publicRequest(gatewayPort, tunnel.host, `/redirect?to=${encodeURIComponent(to)}`)).headers.location).toBe(new URL(to).pathname);
+    }
+    for (const to of ["https://example.com/elsewhere", `http://localhost:${app.port + 1}/other-port`, "/already/relative", "not a url"]) {
+      expect((await publicRequest(gatewayPort, tunnel.host, `/redirect?to=${encodeURIComponent(to)}`)).headers.location).toBe(to);
+    }
+  });
+
+  it("forwards the public host with a non-default port, so it matches the browser's Origin", async () => {
+    await publicRequest(gatewayPort, `${tunnel.host}:8443`, "/");
+    expect(app.seen.at(-1)).toMatchObject({ host: `localhost:${app.port}`, xfh: `${tunnel.host}:8443` });
+    expect(app.seen.at(-1)?.forwarded).toContain(`host="${tunnel.host}:8443"`);
+    await publicRequest(gatewayPort, `${tunnel.host}:80`, "/"); // the scheme's default port is left out, as browsers do
+    expect(app.seen.at(-1)?.xfh).toBe(tunnel.host);
+  });
+
   it("forwards HEAD and OPTIONS", async () => {
     const head = await publicRequest(gatewayPort, tunnel.host, "/echo", { method: "HEAD" });
     expect(head.status).toBe(200);

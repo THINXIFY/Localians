@@ -81,7 +81,8 @@ export function sanitizeRequestHeaders(
   out["x-forwarded-for"] = forwarding.clientIp;
   out["x-forwarded-host"] = forwarding.host;
   out["x-forwarded-proto"] = forwarding.proto;
-  out["forwarded"] = `for=${formatForwardedFor(forwarding.clientIp)};host=${forwarding.host};proto=${forwarding.proto}`;
+  // RFC 7239: a host with a port (":") isn't a token, so it's sent as a quoted string.
+  out["forwarded"] = `for=${formatForwardedFor(forwarding.clientIp)};host=${forwarding.host.includes(":") ? `"${forwarding.host}"` : forwarding.host};proto=${forwarding.proto}`;
   return out;
 }
 

@@ -134,11 +134,22 @@ export default function TroubleshootingPage() {
           </ul>
         </Problem>
 
-        <Problem id="hot-reload" title="Hot reload doesn't work through the preview">
+        <Problem id="hot-reload" title="The page loads but isn't interactive, or hot reload doesn't work">
           <p>
-            Next.js needs your preview domain in <code className="font-mono">allowedDevOrigins</code> (see the{" "}
+            Next.js in development needs your preview link&apos;s host in <code className="font-mono">allowedDevOrigins</code>: without it, the page
+            never becomes interactive for visitors. The CLI prints the exact line to add (see the{" "}
             <Link href={`${routes.frameworks}#nextjs`} className="text-fg underline underline-offset-4">Next.js guide</Link>). For other frameworks,
             check that you didn&apos;t pass <code className="font-mono">--host-header preserve</code> without allowing the preview host.
+          </p>
+        </Problem>
+
+        <Problem id="missing-parts" title="Parts of the app are missing in the preview">
+          <p>
+            Watch the terminal running <code className="font-mono">localians share</code>: it names requests your dev server refused or failed, and
+            what to change. Run it with <code className="font-mono">--verbose</code> to list every request. In the visitor&apos;s browser, the
+            developer tools&apos; Network tab shows which requests failed and with which status. Apps that build links from the
+            <code className="font-mono"> Host</code> header see <code className="font-mono">localhost:&lt;port&gt;</code>; use{" "}
+            <code className="font-mono">X-Forwarded-Host</code> for absolute URLs, or relative ones.
           </p>
         </Problem>
 

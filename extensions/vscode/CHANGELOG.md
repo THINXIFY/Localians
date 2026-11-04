@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 — complete previews
+
+- Redirects your app sends to its own `http://localhost:<port>` address become relative, so visitors stay on the
+  preview link.
+- The Localians log (**Localians: Show Log**) explains requests your dev server refused or failed, once per preview and
+  kind of problem, with the setting to change (for example Next.js `allowedDevOrigins` with your preview's host). Only
+  the method and path are logged, never query strings or contents.
+- A dev server's refusal of a preview WebSocket reaches visitors as the real 403, not "The app isn't running".
+
 ## 0.2.0 — the Localians sidebar
 
 - **A Localians sidebar** (in the activity bar) for the whole flow: account and status, your running app, project,

@@ -6,7 +6,7 @@ import { configDir, runCli } from "./cli";
 import { TUNNEL_E2E } from "./env";
 
 // Users who still run the previously published CLI keep working against this backend, and upgrading keeps their login.
-// Opt-in: point LOCALIANS_COMPAT_CLI at that version's dist/localians.js, e.g. from `npm pack localians@0.1.0`.
+// Opt-in: point LOCALIANS_COMPAT_CLI at that version's dist/localians.js, e.g. from `npm pack localians@0.2.0`.
 const OLD_CLI = process.env.LOCALIANS_COMPAT_CLI;
 test.skip(!OLD_CLI || !fs.existsSync(OLD_CLI), "set LOCALIANS_COMPAT_CLI to an older CLI bundle");
 
@@ -21,7 +21,7 @@ async function visit(browser: Browser, url: string) {
   return status;
 }
 
-test("the previous CLI release: login, parallel shares, --project, status, same-port takeover, then upgrade keeps the login", async ({ page, browser }) => {
+test("the previous CLI release: login, parallel shares, --project, status, same-port refusal, then upgrade keeps the login", async ({ page, browser }) => {
   const old = (args: string[], cwd = TUNNEL_E2E.root) => runCli(args, cwd, OLD_CLI!);
   await createUserOnDashboard(page, "Old Cli User");
 
@@ -31,7 +31,7 @@ test("the previous CLI release: login, parallel shares, --project, status, same-
   await page.getByRole("button", { name: "Authorize CLI" }).click();
   await expect(page.getByRole("heading", { name: "CLI authorized" })).toBeVisible();
   expect(await login.exited).toBe(0);
-  expect(login.output).toMatch(/Logged in as e2e-/);
+  expect(login.output).toMatch(/Signed in as (@\S+ \()?e2e-/);
 
   // Two apps at once with the old CLI (the second under an explicit --project).
   const next = old(["share", "4310", "--yes"], nextApp);
@@ -50,11 +50,11 @@ test("the previous CLI release: login, parallel shares, --project, status, same-
   const [, projectUrl] = await byProject.waitFor(LINK, 60_000);
   expect(await visit(browser, projectUrl)).toBe(200);
 
-  // The old CLI has no local same-port check: a second share of 4310 takes over from the first, which says so.
-  const again = old(["share", "4310", "--yes"], nextApp);
-  const [, againUrl] = await again.waitFor(LINK, 60_000);
-  await next.waitFor(/A newer share of localhost:4310 from this computer took over/, 30_000);
-  expect(await visit(browser, againUrl)).toBe(200);
+  // A second share of a port that's already shared from this computer is refused; the first keeps serving.
+  const duplicate = old(["share", "4310", "--yes"], nextApp);
+  expect(await duplicate.exited).toBe(2);
+  expect(duplicate.output).toContain(`localhost:4310 is already being shared from this computer`);
+  expect(await visit(browser, nextUrl)).toBe(200);
   expect(await visit(browser, projectUrl)).toBe(200); // the other port is untouched
 
   // Upgrading: the new CLI uses the saved login as is.
@@ -63,8 +63,8 @@ test("the previous CLI release: login, parallel shares, --project, status, same-
   expect(whoami.output).toMatch(/Signed in as (@\S+ \()?e2e-/);
   expect(fs.readFileSync(path.join(configDir, "credentials.json"), "utf8")).toMatch(/"username"/); // refreshed from the server
 
-  for (const p of [again, byProject]) p.proc.kill();
-  await Promise.all([again.exited, byProject.exited]);
+  for (const p of [next, byProject]) p.proc.kill();
+  await Promise.all([next.exited, byProject.exited]);
   const logout = runCli(["logout"]);
   expect(await logout.exited).toBe(0);
 });

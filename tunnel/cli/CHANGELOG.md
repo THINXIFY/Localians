@@ -3,6 +3,29 @@
 All notable changes to the `localians` CLI. Versions follow [semantic versioning](https://semver.org/) (0.x: minor
 versions add features, patch versions fix bugs).
 
+## 0.2.1
+
+Previews show your whole app, not just its first HTML.
+
+### Fixed
+
+- Redirects your app sends to its own `http://localhost:<port>` address (common when apps build absolute URLs from the
+  `Host` header) are passed on as relative redirects, so visitors stay on the preview link instead of being sent to
+  their own computer. Redirects anywhere else are unchanged.
+- When a dev server refuses a preview WebSocket without an HTTP answer (Next.js does this for origins not in
+  `allowedDevOrigins`), visitors now get its real refusal (403) instead of "The app isn't running" (502).
+
+### Added
+
+- `localians share` explains requests your dev server refused or failed, once per kind of problem, with the exact
+  setting to change: Next.js `allowedDevOrigins` (with your preview's host), Vite `server.allowedHosts` (with
+  `--host-header preserve`), app not running or timing out. Only the method and path are shown, never query strings,
+  headers or contents.
+- For Next.js projects whose `next.config` doesn't set `allowedDevOrigins`, `localians share` says up front that
+  pages won't become interactive for visitors in `next dev`, and prints the line to add.
+
+Compatible with every Localians server that supports 0.2.0; 0.2.0 keeps working too.
+
 ## 0.2.0
 
 Sign in once, share several apps at the same time, and always know which account and project you're using.

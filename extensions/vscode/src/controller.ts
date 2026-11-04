@@ -1,6 +1,7 @@
 import os from "node:os";
 import * as vscode from "vscode";
 import { ApiError, createApi, type ApiProject } from "@tunnel/cli/api";
+import { explain } from "@tunnel/cli/diagnose";
 import { detectProject, type LoopbackAddress } from "@tunnel/cli/local";
 import { DEFAULT_DURATION_MINUTES, DURATION_OPTIONS, formatRemaining, isDurationOption } from "@tunnel/shared/durations";
 import { Auth, LoginError, type Credentials } from "./core/auth";
@@ -34,6 +35,7 @@ type Origin = "panel" | "command";
  */
 export class Controller implements vscode.Disposable {
   readonly output: vscode.LogOutputChannel;
+  private readonly explained = new Set<string>();
   private readonly auth: Auth;
   private readonly shares: ShareManager;
   readonly panel: PanelProvider;
@@ -65,6 +67,14 @@ export class Controller implements vscode.Disposable {
         if (vscode.workspace.getConfiguration("localians").get<boolean>("verboseLog")) {
           this.output.info(`${share.projectName} ${e.websocket ? "WS " : ""}${e.method} ${e.status} ${e.path.split("?")[0]} ${e.ms}ms`);
         }
+      },
+      onDiagnostic: (share, d) => {
+        // Once per share and kind of problem: they would otherwise repeat for every request.
+        const key = `${share.sessionId}:${d.kind}`;
+        if (this.explained.has(key)) return;
+        this.explained.add(key);
+        const { message, hint } = explain(d, new URL(share.publicUrl).hostname, share.port);
+        this.output.warn(`${share.projectName}: ${message} ${hint}`);
       },
     });
     this.panel = new PanelProvider(

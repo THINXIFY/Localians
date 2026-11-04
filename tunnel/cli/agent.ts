@@ -6,7 +6,10 @@ import type { Duplex } from "node:stream";
 import { backoffDelay } from "../shared/backoff";
 import { sanitizeResponseHeaders } from "../shared/headers";
 import { CONNECT_PATH, H, PROTOCOL_UPGRADE, type TunnelErrorCode } from "../shared/protocol";
+import { classifyResponse, localizeRedirect, type Diagnostic } from "./diagnose";
 import { LOOPBACK_ADDRESSES, type LoopbackAddress } from "./local";
+
+export type { Diagnostic } from "./diagnose";
 
 const { NGHTTP2_CANCEL } = http2.constants;
 
@@ -38,6 +41,11 @@ export type AgentOptions = {
   getConnectToken: (attempt: number) => Promise<string>;
   onState?: (state: AgentState, info: { attempt?: number; delayMs?: number; reason?: string; stopReason?: StopReason }) => void;
   onRequest?: (entry: { method: string; path: string; status: number; ms: number; websocket?: boolean }) => void;
+  /**
+   * A request failed in a way the developer should know about (the dev server refused the preview, isn't running,
+   * …). Carries no request or response contents: only the method, the path without its query, and a status.
+   */
+  onDiagnostic?: (diagnostic: Diagnostic) => void;
   userAgent?: string;
   pingIntervalMs?: number;
 };
@@ -93,10 +101,27 @@ export function startAgent(options: AgentOptions) {
     return out;
   }
 
+  /** Response headers for the visitor. In `rewrite` mode the app believes it runs on localhost:<port>, so redirects to that origin are made relative (they then resolve against the preview URL). */
+  function visitorHeaders(raw: http.IncomingHttpHeaders) {
+    const out = sanitizeResponseHeaders(raw);
+    if (hostHeader === "rewrite") {
+      for (const name of ["location", "content-location"]) {
+        const value = out[name];
+        if (typeof value === "string") out[name] = localizeRedirect(value, port);
+      }
+    }
+    return out;
+  }
+
+  function diagnose(diagnostic: Diagnostic | null) {
+    if (diagnostic) options.onDiagnostic?.(diagnostic);
+  }
+
   function handleStream(stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders) {
     const started = Date.now();
     const method = String(headers[":method"] ?? "GET");
     const path = String(headers[":path"] ?? "/");
+    const pathname = path.split("?")[0];
     const upgrade = headers[H.upgrade] === "websocket";
     let triedAlternate = false;
     stream.on("error", () => {});
@@ -114,7 +139,12 @@ export function startAgent(options: AgentOptions) {
 
       req.on("response", (res) => {
         if (stream.destroyed) return res.destroy();
-        stream.respond({ ":status": res.statusCode ?? 502, ...sanitizeResponseHeaders(res.headers) });
+        const status = res.statusCode ?? 502;
+        stream.respond({ ":status": status, ...visitorHeaders(res.headers) });
+        if (status === 403) {
+          // Framework host/origin checks answer 403 with a short text body: look at the first chunk only.
+          res.once("data", (chunk: Buffer) => diagnose(classifyResponse({ method, path: pathname, status, hostHeader, websocket: upgrade, body: chunk.subarray(0, 200).toString("latin1") })));
+        }
         res.pipe(stream);
         res.on("end", () => options.onRequest?.({ method, path, status: res.statusCode ?? 0, ms: Date.now() - started }));
         res.on("error", () => stream.close(NGHTTP2_CANCEL));
@@ -122,7 +152,7 @@ export function startAgent(options: AgentOptions) {
 
       req.on("upgrade", (res, socket: Duplex, head) => {
         if (stream.destroyed) return socket.destroy();
-        stream.respond({ ":status": 200, [H.upstreamStatus]: "101", ...sanitizeResponseHeaders(res.headers) });
+        stream.respond({ ":status": 200, [H.upstreamStatus]: "101", ...visitorHeaders(res.headers) });
         if (head.length) stream.write(head);
         socket.pipe(stream);
         stream.pipe(socket);
@@ -146,9 +176,19 @@ export function startAgent(options: AgentOptions) {
         }
         if (stream.destroyed) return;
         if (!stream.headersSent) {
+          // Some dev servers refuse a WebSocket by writing a bare "Unauthorized" instead of an HTTP response (Next.js
+          // for origins not in allowedDevOrigins). Relay that as the refusal it is, not as "the app isn't running".
+          const refusal = upgrade && error.code?.startsWith("HPE_") ? classifyResponse({ method, path: pathname, status: 403, hostHeader, websocket: true, body: "" }) : null;
+          if (refusal) {
+            stream.respond({ ":status": 403, "content-type": "text/plain; charset=utf-8" }, { endStream: true });
+            options.onRequest?.({ method, path, status: 403, ms: Date.now() - started, websocket: true });
+            diagnose(refusal);
+            return;
+          }
           const code = classify(error);
           stream.respond({ ":status": 502, [H.error]: code }, { endStream: true });
           options.onRequest?.({ method, path, status: 502, ms: Date.now() - started });
+          diagnose({ kind: code, method, path: pathname, status: 502, websocket: upgrade, code: error.code });
         } else {
           stream.close(NGHTTP2_CANCEL);
         }

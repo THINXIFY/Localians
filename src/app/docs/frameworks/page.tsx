@@ -46,12 +46,16 @@ export default function FrameworksPage() {
         <p>Usually port 3000.</p>
         <CodeLine>{"npm run dev\nnpx localians share 3000"}</CodeLine>
         <p>
-          <strong>Hot reload:</strong> Next.js blocks its development resources for other origins. Allow Localians preview links in{" "}
-          <code className="font-mono">next.config.js</code>:
+          <strong>Required in development:</strong> <code className="font-mono">next dev</code> blocks its development connection for origins it
+          doesn&apos;t know. Without it, visitors see the server-rendered page, but buttons, forms, client components and data loaded in the
+          browser don&apos;t work. Add your preview link&apos;s host to <code className="font-mono">next.config</code> (the CLI prints the exact
+          line), then restart <code className="font-mono">next dev</code>:
         </p>
-        <CodeLine>{`allowedDevOrigins: ["*.preview.localians.com"]`}</CodeLine>
+        <CodeLine>{`allowedDevOrigins: ["your-app.preview.localians.com"]`}</CodeLine>
         <p>
-          Without it, pages still load, but edits won&apos;t appear live for the person viewing the preview. More in{" "}
+          With a new random link each time, <code className="font-mono">&quot;*.preview.localians.com&quot;</code> allows all of them; it also
+          lets other preview pages you open reach your dev server&apos;s development resources while it runs, so prefer the exact host (custom
+          preview names keep it the same). A production build (<code className="font-mono">next build && next start</code>) needs no setting. More in{" "}
           <Link href={routes.shareNextjs} className="text-fg underline underline-offset-4">
             sharing a Next.js app
           </Link>
