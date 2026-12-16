@@ -1,3 +1,5 @@
 # Release files are published byte-for-byte (their checksums are shown on the website).
 *.vsix binary
 *.sha256 text eol=lf
+# The npm package is the same whichever system packs it (Git on Windows would otherwise check these out with CRLF).
+tunnel/cli/** text eol=lf

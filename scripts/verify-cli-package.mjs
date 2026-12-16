@@ -31,7 +31,7 @@ if (!problems.length) {
   check(pkg.license === "MIT" && pkg.files?.includes("LICENSE"), 'package.json must declare "license": "MIT" and publish LICENSE');
   const changelog = path.join(root, "tunnel/cli/CHANGELOG.md");
   check(
-    pkg.files?.includes("CHANGELOG.md") && fs.existsSync(changelog) && fs.readFileSync(changelog, "utf8").includes(`\n## ${pkg.version}\n`),
+    pkg.files?.includes("CHANGELOG.md") && fs.existsSync(changelog) && fs.readFileSync(changelog, "utf8").split(/\r?\n/).includes(`## ${pkg.version}`),
     `tunnel/cli/CHANGELOG.md needs a "## ${pkg.version}" entry (and must be in package.json "files")`,
   );
   const license = path.join(root, "tunnel/cli/LICENSE");
