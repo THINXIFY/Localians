@@ -134,11 +134,27 @@ export default function TroubleshootingPage() {
           </ul>
         </Problem>
 
-        <Problem id="hot-reload" title="Hot reload doesn't work through the preview">
+        <Problem id="hot-reload" title="The page loads but isn't interactive, or hot reload doesn't work">
           <p>
-            Next.js needs your preview domain in <code className="font-mono">allowedDevOrigins</code> (see the{" "}
-            <Link href={`${routes.frameworks}#nextjs`} className="text-fg underline underline-offset-4">Next.js guide</Link>). For other frameworks,
-            check that you didn&apos;t pass <code className="font-mono">--host-header preserve</code> without allowing the preview host.
+            Update first: <code className="font-mono">npx localians@latest share 3000</code>. Versions before 0.2.1 need your preview link&apos;s
+            host in Next.js&apos;s <code className="font-mono">allowedDevOrigins</code> (see the{" "}
+            <Link href={`${routes.frameworks}#nextjs`} className="text-fg underline underline-offset-4">Next.js guide</Link>). Also check that you
+            didn&apos;t pass <code className="font-mono">--host-header preserve</code> without allowing the preview host in your framework.
+          </p>
+        </Problem>
+
+        <Problem id="missing-parts" title="Parts of the app are missing in the preview">
+          <p>
+            Does the page work for you but load no data for others? Its code probably calls{" "}
+            <code className="font-mono">http://localhost:&lt;another port&gt;</code>, which is each visitor&apos;s own computer.{" "}
+            <Link href={`${routes.frameworks}#api-on-another-port`} className="text-fg underline underline-offset-4">Send those calls through the app you share</Link>.
+          </p>
+          <p>
+            Watch the terminal running <code className="font-mono">localians share</code>: it names requests your dev server refused or failed, and
+            what to change. Run it with <code className="font-mono">--verbose</code> to list every request. In the visitor&apos;s browser, the
+            developer tools&apos; Network tab shows which requests failed and with which status. Apps that build links from the
+            <code className="font-mono"> Host</code> header see <code className="font-mono">localhost:&lt;port&gt;</code>; use{" "}
+            <code className="font-mono">X-Forwarded-Host</code> for absolute URLs, or relative ones.
           </p>
         </Problem>
 

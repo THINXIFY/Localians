@@ -3,10 +3,15 @@ import http2 from "node:http2";
 import https from "node:https";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
+import tls from "node:tls";
 import { backoffDelay } from "../shared/backoff";
 import { sanitizeResponseHeaders } from "../shared/headers";
-import { CONNECT_PATH, H, PROTOCOL_UPGRADE, type TunnelErrorCode } from "../shared/protocol";
+import { CONNECT_PATH, CONNECTION_WINDOW_BYTES, H, MAX_HEADER_BYTES, PROTOCOL_UPGRADE, SESSION_LIMITS, SESSION_SETTINGS, type TunnelErrorCode } from "../shared/protocol";
+import { classifyResponse, type Diagnostic } from "./diagnose";
 import { LOOPBACK_ADDRESSES, type LoopbackAddress } from "./local";
+import { findLocalUrls, localizeCookie, localizeOrigin, localizeRedirect } from "./localize";
+
+export type { Diagnostic } from "./diagnose";
 
 const { NGHTTP2_CANCEL } = http2.constants;
 
@@ -38,9 +43,17 @@ export type AgentOptions = {
   getConnectToken: (attempt: number) => Promise<string>;
   onState?: (state: AgentState, info: { attempt?: number; delayMs?: number; reason?: string; stopReason?: StopReason }) => void;
   onRequest?: (entry: { method: string; path: string; status: number; ms: number; websocket?: boolean }) => void;
+  /**
+   * A request failed in a way the developer should know about (the dev server refused the preview, isn't running,
+   * …). Carries no request or response contents: only the method, the path without its query, and a status.
+   */
+  onDiagnostic?: (diagnostic: Diagnostic) => void;
   userAgent?: string;
   pingIntervalMs?: number;
 };
+
+/** How long a request waits for a dev server that refuses connections (restarting) before the visitor is told. */
+const RESTART_GRACE_MS = 5000;
 
 /** Statuses that mean "stop trying" rather than "retry later". */
 const FATAL_STATUSES = new Set([401, 403, 404, 410]);
@@ -49,7 +62,10 @@ export function startAgent(options: AgentOptions) {
   const port = options.localPort;
   let address: LoopbackAddress = options.localAddress;
   const hostHeader = options.hostHeader ?? "rewrite";
-  const localAgent = new http.Agent({ keepAlive: true, maxSockets: 64 });
+  const localAgent = new http.Agent({ keepAlive: true, maxSockets: 128 });
+  const localTlsAgent = new https.Agent({ keepAlive: true, maxSockets: 128 });
+  let localTls = false;
+  let tlsCheck: Promise<boolean> | null = null;
 
   let state: AgentState = "connecting";
   let current: http2.ServerHttp2Session | null = null;
@@ -64,10 +80,11 @@ export function startAgent(options: AgentOptions) {
     options.onState?.(next, info);
   };
 
-  const server = http2.createServer({ settings: { enablePush: false, maxConcurrentStreams: 256, initialWindowSize: 1024 * 1024 } });
+  const server = http2.createServer({ ...SESSION_LIMITS, settings: { ...SESSION_SETTINGS, maxConcurrentStreams: 256 } });
   server.on("stream", (stream, headers) => handleStream(stream as http2.ServerHttp2Stream, headers));
   server.on("session", (session) => {
     session.on("error", () => {});
+    session.setLocalWindowSize(CONNECTION_WINDOW_BYTES);
   });
 
   // ------------------------------------------------------------- forwarding
@@ -86,6 +103,7 @@ export function startAgent(options: AgentOptions) {
     }
     const publicHost = String(headers[H.originalHost] ?? "");
     out.host = hostHeader === "preserve" && publicHost ? publicHost : `localhost:${port}`;
+    if (hostHeader === "rewrite") localizeOrigin(out, publicHost, `${localTls ? "https" : "http"}://localhost:${port}`);
     if (upgrade) {
       out.connection = "Upgrade";
       out.upgrade = "websocket";
@@ -93,36 +111,110 @@ export function startAgent(options: AgentOptions) {
     return out;
   }
 
+  /** Response headers for the visitor. In `rewrite` mode the app believes it runs on localhost:<port>, so redirects to that origin are made relative (they then resolve against the preview URL). */
+  function visitorHeaders(raw: http.IncomingHttpHeaders) {
+    const out = sanitizeResponseHeaders(raw);
+    if (hostHeader === "rewrite") {
+      for (const name of ["location", "content-location"]) {
+        const value = out[name];
+        if (typeof value === "string") out[name] = localizeRedirect(value, port);
+      }
+      const cookies = out["set-cookie"];
+      if (cookies) out["set-cookie"] = [cookies].flat().map(localizeCookie);
+    }
+    return out;
+  }
+
+  function diagnose(diagnostic: Diagnostic | null) {
+    if (diagnostic) options.onDiagnostic?.(diagnostic);
+  }
+
+  /** Does the app speak HTTPS on its port (vite --https, next dev --experimental-https)? Asked once per (re)start. */
+  function speaksTls(target: LoopbackAddress) {
+    tlsCheck ??= new Promise<boolean>((resolve) => {
+      const socket = tls.connect({ host: target, port, rejectUnauthorized: false, servername: "localhost" });
+      const settle = (secure: boolean) => {
+        socket.destroy();
+        resolve(secure);
+      };
+      socket.setTimeout(3000, () => settle(false));
+      socket.once("secureConnect", () => settle(true));
+      socket.on("error", () => settle(false));
+    });
+    return tlsCheck;
+  }
+
   function handleStream(stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders) {
     const started = Date.now();
     const method = String(headers[":method"] ?? "GET");
     const path = String(headers[":path"] ?? "/");
+    const pathname = path.split("?")[0];
     const upgrade = headers[H.upgrade] === "websocket";
-    let triedAlternate = false;
+    // Without a body, a request that failed before any answer can safely be sent again.
+    const bodyless = upgrade || (["GET", "HEAD", "OPTIONS"].includes(method) && !Number(headers["content-length"] ?? 0) && !headers["content-type"]);
+    let local: http.ClientRequest | null = null;
+    let finished = false;
+    let retries = 0;
     stream.on("error", () => {});
+    // Visitor cancelled (or the tunnel dropped): abort the local request too, or its connection stays occupied.
+    stream.on("close", () => {
+      if (!finished) local?.destroy();
+    });
+    if (bodyless && !upgrade) stream.resume();
 
-    const send = (target: LoopbackAddress) => {
+    /** Answers the visitor. A response HTTP/2 can't carry fails that request only, never the whole share. */
+    const respond = (head: http2.OutgoingHttpHeaders) => {
+      try {
+        stream.respond(head);
+        return true;
+      } catch {
+        if (!stream.destroyed && !stream.headersSent) stream.respond({ ":status": 502, [H.error]: "local-error" satisfies TunnelErrorCode }, { endStream: true });
+        return false;
+      }
+    };
+
+    const send = (target: LoopbackAddress, freshConnection = false) => {
+      const secure = localTls;
       // The target is fixed by the developer's command line — never derived from the request.
-      const req = http.request({
+      const req = (secure ? https : http).request({
         host: target,
         port,
         method,
         path,
         headers: localHeaders(headers, upgrade),
-        agent: upgrade ? false : localAgent,
+        maxHeaderSize: MAX_HEADER_BYTES,
+        // Loopback only, where development certificates are self-signed.
+        ...(secure ? { rejectUnauthorized: false, servername: "localhost" } : {}),
+        // Bodies can't be sent twice, so they don't risk a kept-alive connection the app is just closing.
+        agent: upgrade || !bodyless || freshConnection ? false : secure ? localTlsAgent : localAgent,
       });
+      local = req;
 
       req.on("response", (res) => {
         if (stream.destroyed) return res.destroy();
-        stream.respond({ ":status": res.statusCode ?? 502, ...sanitizeResponseHeaders(res.headers) });
-        res.pipe(stream);
-        res.on("end", () => options.onRequest?.({ method, path, status: res.statusCode ?? 0, ms: Date.now() - started }));
+        address = target;
+        const status = res.statusCode ?? 502;
+        if (!respond({ ":status": status, ...visitorHeaders(res.headers) })) return res.destroy();
+        if (status === 403) {
+          // Framework host/origin checks answer 403 with a short text body: look at the first chunk only.
+          res.once("data", (chunk: Buffer) => diagnose(classifyResponse({ method, path: pathname, status, hostHeader, websocket: upgrade, body: chunk.subarray(0, 200).toString("latin1") })));
+        }
+        if (status === 200 && options.onDiagnostic) {
+          findLocalUrls(res, pathname, port, (targetPort) => diagnose({ kind: "localhost-url", method, path: pathname, status, targetPort }));
+        }
+        res.on("end", () => {
+          finished = true;
+          options.onRequest?.({ method, path, status, ms: Date.now() - started });
+        });
         res.on("error", () => stream.close(NGHTTP2_CANCEL));
+        res.pipe(stream);
       });
 
       req.on("upgrade", (res, socket: Duplex, head) => {
         if (stream.destroyed) return socket.destroy();
-        stream.respond({ ":status": 200, [H.upstreamStatus]: "101", ...sanitizeResponseHeaders(res.headers) });
+        address = target;
+        finished = true; // from here on the socket's own handlers clean up
+        if (!respond({ ":status": 200, [H.upstreamStatus]: "101", ...visitorHeaders(res.headers) })) return socket.destroy();
         if (head.length) stream.write(head);
         socket.pipe(stream);
         stream.pipe(socket);
@@ -137,30 +229,49 @@ export function startAgent(options: AgentOptions) {
       });
 
       req.on("error", (error: NodeJS.ErrnoException) => {
-        // The dev server may have restarted on the other loopback family (IPv4 ⇄ IPv6).
-        if (!triedAlternate && error.code === "ECONNREFUSED" && !stream.headersSent) {
-          triedAlternate = true;
-          const other = LOOPBACK_ADDRESSES.find((a) => a !== target)!;
-          address = other;
-          return send(other);
-        }
         if (stream.destroyed) return;
-        if (!stream.headersSent) {
-          const code = classify(error);
-          stream.respond({ ":status": 502, [H.error]: code }, { endStream: true });
-          options.onRequest?.({ method, path, status: 502, ms: Date.now() - started });
-        } else {
-          stream.close(NGHTTP2_CANCEL);
+        if (stream.headersSent) return stream.close(NGHTTP2_CANCEL);
+        if (error.code === "ECONNREFUSED" && Date.now() - started < RESTART_GRACE_MS) {
+          // Nothing was sent yet. The dev server may have restarted on the other loopback family (IPv4 ⇄ IPv6), or be
+          // restarting right now (config change, nodemon): try both for a few seconds before giving up.
+          tlsCheck = null;
+          const other = LOOPBACK_ADDRESSES.find((a) => a !== target)!;
+          setTimeout(() => !stream.destroyed && send(other), retries++ === 0 ? 0 : 200);
+          return;
         }
+        if (bodyless && req.reusedSocket && error.code === "ECONNRESET") return send(target, true);
+        const refusal = upgrade && error.code?.startsWith("HPE_") ? classifyResponse({ method, path: pathname, status: 403, hostHeader, websocket: true, body: "" }) : null;
+        const protocolMismatch = secure ? error.code === "EPROTO" : error.code === "ECONNRESET" || error.code?.startsWith("HPE_");
+        if (!refusal && protocolMismatch) {
+          void speaksTls(target).then((tlsNow) => {
+            if (stream.destroyed) return;
+            localTls = tlsNow;
+            if (bodyless && tlsNow !== secure) return send(target);
+            giveUp(error, null);
+          });
+          return;
+        }
+        giveUp(error, refusal);
       });
 
-      // Visitor cancelled (or the tunnel dropped): abort the local request too.
-      stream.on("close", () => {
-        if (!req.destroyed && !req.writableEnded) req.destroy();
-      });
+      if (bodyless) return void req.end();
+      // Send the body only once connected, so a refused connection can be retried with the body intact.
+      req.once("socket", (socket) => socket.once(secure ? "secureConnect" : "connect", () => stream.pipe(req)));
+    };
 
-      if (upgrade) req.end();
-      else stream.pipe(req);
+    const giveUp = (error: NodeJS.ErrnoException, refusal: Diagnostic | null) => {
+      // Some dev servers refuse a WebSocket by writing a bare "Unauthorized" instead of an HTTP response (Next.js
+      // for origins not in allowedDevOrigins). Relay that as the refusal it is, not as "the app isn't running".
+      if (refusal) {
+        stream.respond({ ":status": 403, "content-type": "text/plain; charset=utf-8" }, { endStream: true });
+        options.onRequest?.({ method, path, status: 403, ms: Date.now() - started, websocket: true });
+        diagnose(refusal);
+        return;
+      }
+      const code = classify(error);
+      stream.respond({ ":status": 502, [H.error]: code }, { endStream: true });
+      options.onRequest?.({ method, path, status: 502, ms: Date.now() - started });
+      diagnose({ kind: code, method, path: pathname, status: 502, websocket: upgrade, code: error.code });
     };
 
     send(address);
@@ -262,14 +373,21 @@ export function startAgent(options: AgentOptions) {
   function startPing(session: http2.ServerHttp2Session) {
     stopPing();
     pingTimer = setInterval(() => {
-      const timeout = setTimeout(() => session.destroy(), 10_000);
+      // On a slow uplink the PING can queue behind a large response: data still arriving also proves the tunnel lives.
+      let before = session.socket?.bytesRead ?? 0;
+      const timeout = setInterval(() => {
+        const now = session.destroyed ? 0 : (session.socket?.bytesRead ?? 0);
+        if (now > before) return void (before = now);
+        clearInterval(timeout);
+        session.destroy();
+      }, 10_000);
       try {
         session.ping((err) => {
-          clearTimeout(timeout);
+          clearInterval(timeout);
           if (err) session.destroy();
         });
       } catch {
-        clearTimeout(timeout);
+        clearInterval(timeout);
         session.destroy();
       }
     }, options.pingIntervalMs ?? 25_000);
@@ -291,6 +409,7 @@ export function startAgent(options: AgentOptions) {
       setTimeout(() => current?.destroy(), 1500).unref();
     }
     localAgent.destroy();
+    localTlsAgent.destroy();
     setState("stopped", { stopReason: reason, reason: message });
     resolveDone(reason);
   }

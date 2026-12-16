@@ -1,0 +1,6 @@
+{
+  "name": "fidelity-next-app",
+  "private": true,
+  "description": "Realistic Next.js App Router app for Localians fidelity tests (uses the repo's installed next/react).",
+  "dependencies": { "next": "*", "react": "*", "react-dom": "*" }
+}

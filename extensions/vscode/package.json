@@ -2,7 +2,7 @@
   "name": "localians",
   "displayName": "Localians — Share Localhost",
   "description": "Share the app running on your computer with a secure HTTPS preview link — public or password protected. Sign in once, pick your app, click Share.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "thinxify",
   "license": "SEE LICENSE IN LICENSE.md",
   "pricing": "Free",

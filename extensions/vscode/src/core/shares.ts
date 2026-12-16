@@ -1,4 +1,4 @@
-import { startAgent, type AgentState, type StopReason } from "@tunnel/cli/agent";
+import { startAgent, type AgentState, type Diagnostic, type StopReason } from "@tunnel/cli/agent";
 import { ApiError, createApi } from "@tunnel/cli/api";
 import type { LoopbackAddress } from "@tunnel/cli/local";
 
@@ -41,6 +41,8 @@ export type ShareManagerDeps = {
   /** Never receives tokens or passwords. */
   log?: (line: string) => void;
   onRequest?: (share: Share, entry: { method: string; path: string; status: number; ms: number; websocket?: boolean }) => void;
+  /** A request failed in a way the developer should fix (framework origin checks, app not running…). No contents. */
+  onDiagnostic?: (share: Share, diagnostic: Diagnostic) => void;
   connectTimeoutMs?: number;
 };
 
@@ -127,6 +129,7 @@ export class ShareManager {
         return api.connectToken(share.sessionId);
       },
       onRequest: this.deps.onRequest ? (entry) => this.deps.onRequest!(share, entry) : undefined,
+      onDiagnostic: this.deps.onDiagnostic ? (d) => this.deps.onDiagnostic!(share, d) : undefined,
       onState: (state: AgentState, info) => {
         if (state === "connected") {
           // The tunnel is up, but the gateway only routes traffic once Localians has confirmed the session.

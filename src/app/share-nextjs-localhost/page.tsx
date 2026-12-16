@@ -7,15 +7,15 @@ import { routes } from "@/lib/site";
 export const metadata: Metadata = pageMetadata({
   title: "Share a Next.js App from Localhost",
   description:
-    "Share your Next.js dev server on localhost:3000 with an HTTPS preview link: one command, the allowedDevOrigins setting for hot reload, and tips for client demos.",
+    "Share your Next.js dev server on localhost:3000 with an HTTPS preview link: one command, hot reload included, and tips for client demos.",
   path: routes.shareNextjs,
 });
 
 const faq: FaqItem[] = [
   {
-    question: "Why does the page load but not update live?",
+    question: "Why does the page load but buttons and live updates don't work?",
     answer:
-      "Next.js blocks its development endpoints for origins it doesn't know, which stops hot reload for visitors. Add *.preview.localians.com to allowedDevOrigins in next.config and restart next dev.",
+      "That happens with Localians CLI versions before 0.2.1: next dev refused its development connection through the preview. Run npx localians@latest, or add your preview link's host to allowedDevOrigins in next.config and restart next dev.",
   },
   {
     question: "Does it work with the App Router, API routes and middleware?",
@@ -57,13 +57,14 @@ export default function ShareNextjsPage() {
           <code className="font-mono">preview.localians.com</code>. Keep the command running while you share; press Ctrl+C to stop.
         </p>
 
-        <h2>3. Allow hot reload for your preview link</h2>
+        <h2>Older versions only: allow your preview link in next.config</h2>
         <p>
-          Next.js only serves its development resources (like the hot reload connection) to origins you allow. Add the Localians preview domain to{" "}
-          <code className="font-mono">next.config.ts</code>, then restart <code className="font-mono">next dev</code>:
+          Since version 0.2.1 of the Localians CLI and VS Code extension, pages are interactive and hot reload works with no setting. With an
+          older version, or with <code className="font-mono">--host-header preserve</code>, <code className="font-mono">next dev</code> refuses its
+          development connection and visitors only get the server-rendered page. Then add your preview link&apos;s host to{" "}
+          <code className="font-mono">next.config.ts</code> and restart <code className="font-mono">next dev</code>:
         </p>
-        <CodeLine>{`allowedDevOrigins: ["*.preview.localians.com"]`}</CodeLine>
-        <p>Pages load without it, but your viewers won&apos;t see edits until they reload.</p>
+        <CodeLine>{`allowedDevOrigins: ["your-app.preview.localians.com"]`}</CodeLine>
 
         <h2>What your app sees</h2>
         <ul>
@@ -73,6 +74,10 @@ export default function ShareNextjsPage() {
           <li>
             The preview&apos;s real address is in <code className="font-mono">X-Forwarded-Host</code> and <code className="font-mono">X-Forwarded-Proto</code>{" "}
             (https), for code that builds absolute URLs.
+          </li>
+          <li>
+            Redirects your app sends to <code className="font-mono">http://localhost:3000/…</code> are passed on as relative redirects, so
+            visitors stay on the preview link.
           </li>
           <li>
             If your app must see the public host itself, run <code className="font-mono">npx localians share 3000 --host-header preserve</code>.

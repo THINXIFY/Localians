@@ -281,7 +281,8 @@ assessment.
    service).
 4. **Phishing credibility.** A preview can mimic the Localians login page under a `localians.com` address.
 
-**Recommendation:** keep sharing to invited testers while previews are on `localians.com`. Before opening public
+**Recommendation:** keep sharing to invited testers while previews are on `localians.com`. The step-by-step plan to
+move them is in [preview-domain-plan.md](preview-domain-plan.md). Before opening public
 sharing to untrusted users, move previews to a **separate registrable domain** (for example
 `localians-preview.com`, set as `TUNNEL_PREVIEW_DOMAIN` with a wildcard DNS record and certificate), or have
 `preview.localians.com` accepted into the Public Suffix List. The checker prints this as a warning for every

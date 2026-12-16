@@ -390,15 +390,31 @@ control plane hand the CLI a specific gateway URL.
 | `npx playwright test -c playwright.tunnel.config.ts tests/tunnel-e2e/previews.spec.ts` | Phase 4 dashboard against the real CLI + HTTPS gateway (stop, live updates, analytics) |
 | `npm run build && npm run test:e2e` | Browser tests for the site, auth and dashboard |
 | `npm run build && npm run tunnel:build && npx playwright test -c playwright.tunnel.config.ts` | Real local tunnel E2E: CLI login, HTTPS gateway, Next.js + Vite dev servers with HMR |
+| `npx playwright test -c playwright.fidelity.config.ts` | Preview fidelity: realistic Next.js, Vite and Node apps on localhost vs through a tunnel (production gateway limits), compared request by request — assets, hydration, APIs, forms, SSE, WebSockets/HMR, redirects, cookies, binary integrity. No database |
 | `BENCH=1 npx vitest run` | Tunnel latency/throughput measurement |
 
 Tests use the `localians_test` database (migrated and emptied on every run); the dev database is never touched.
 
 ## Troubleshooting
 
-- **Next.js hot reload doesn't work through a preview** — add `allowedDevOrigins: ["*.<preview domain>"]` to
-  `next.config` (see `examples/next-app`).
-- **Vite rejects the host** — only with `--host-header preserve`; add the preview domain to `server.allowedHosts`.
+- **A Next.js preview loads but isn't interactive (no client components, API-loaded content or hot reload)** —
+  only with a CLI/extension before 0.2.1 or `--host-header preserve`: `next dev` refuses its HMR connection for origins
+  not in `allowedDevOrigins`, and pages then never hydrate. (Since 0.2.1 the preview's own requests reach the app with
+  its localhost origin; other sites' origins are passed on unchanged, so the app's cross-site checks still apply.) Add
+  the preview host to `next.config` and restart `next dev`: `allowedDevOrigins: ["<label>.<preview domain>"]` (the CLI
+  prints the exact line), or `"*.<preview domain>"` for every preview link — which also lets other previews the
+  developer opens reach their dev server's dev resources. Server actions need nothing more (the gateway sends
+  `X-Forwarded-Host`). `next build && next start` needs no setting.
+- **A page works for the developer but loads no data for visitors** — its browser code calls `http://localhost:<other
+  port>`, the visitor's own computer. Proxy it through the shared dev server (Vite `server.proxy`, Next.js `rewrites`).
+- **Vite rejects the host** — only with `--host-header preserve`; add the preview host to `server.allowedHosts`.
+  Never `allowedHosts: true`.
+- **Parts of an app are missing in a preview** — the CLI names refused or failed requests and the fix; `--verbose`
+  lists every request. `npx playwright test -c playwright.fidelity.config.ts` compares realistic Next.js, Vite and
+  Node apps on localhost and through a tunnel, request by request.
+- **Visitors get 429 "Too many requests" on asset requests** — the gateway's per-visitor and per-preview token buckets
+  (`GATEWAY_RPS_PER_IP`/`GATEWAY_BURST_PER_IP`, `GATEWAY_RPS_PER_TUNNEL`/`GATEWAY_BURST_PER_TUNNEL`) must allow a
+  dev server's page load: an unbundled Vite app is hundreds of module requests at once.
 - **CLI: "self-signed certificate" locally** — set `NODE_EXTRA_CA_CERTS` to `.localians-dev/certs/ca.crt`.
 - **CLI: "The tunnel service isn't configured"** — the web app is missing the `TUNNEL_*` variables.
 - **Visitors see "The app isn't running"** — the tunnel is up but the local dev server isn't responding.

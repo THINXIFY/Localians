@@ -40,6 +40,16 @@ export async function findLocalAddress(port: number): Promise<LoopbackAddress | 
   return null;
 }
 
+const listening = new Map<number, { until: number; answer: Promise<boolean> }>();
+/** Whether anything accepts connections on a local port (remembered for a minute). */
+export function listensLocally(port: number) {
+  const known = listening.get(port);
+  if (known && known.until > Date.now()) return known.answer;
+  const answer = findLocalAddress(port).then(Boolean);
+  listening.set(port, { until: Date.now() + 60_000, answer });
+  return answer;
+}
+
 const read = (file: string) => {
   try {
     return fs.readFileSync(file, "utf8");

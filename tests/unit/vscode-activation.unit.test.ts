@@ -193,8 +193,8 @@ describe("sidebar panel", () => {
 });
 
 describe("extension manifest", () => {
-  it("0.2.0: a webview sidebar, the documented commands, and a Getting Started walkthrough whose pages ship", () => {
-    expect(manifest.version).toBe("0.2.0");
+  it("0.2.x: a webview sidebar, the documented commands, and a Getting Started walkthrough whose pages ship", () => {
+    expect(manifest.version).toBe("0.2.1");
     expect(manifest.contributes.views.localians).toEqual([expect.objectContaining({ type: "webview", id: "localians.panel" })]);
     const titles = Object.fromEntries(manifest.contributes.commands.map((c) => [c.command, c.title]));
     expect(titles).toMatchObject({

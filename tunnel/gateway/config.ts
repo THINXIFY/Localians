@@ -25,15 +25,25 @@ export type GatewayConfig = {
   trustedProxies: string[];
   limits: {
     maxTunnels: number;
+    /** Requests and WebSockets in progress at once; more wait for a free slot. CLIs accept 256. */
     maxStreamsPerTunnel: number;
     maxRequestBodyBytes: number;
     maxResponseBytes: number;
-    /** Max time for the local app to start responding. */
+    /** Max time for the local app to start responding, once it has the whole request (first compiles can take minutes). */
     responseTimeoutMs: number;
     /** Max idle time on a streaming body. */
     idleTimeoutMs: number;
+    /**
+     * Sustained request rates (token buckets). Dev servers load pages as bursts of many small requests — Vite serves
+     * every source module separately, so one page view can be hundreds or thousands of requests in a few seconds.
+     */
     requestsPerSecondPerTunnel: number;
     requestsPerSecondPerIp: number;
+    /** Requests allowed at once before the sustained rate applies (default: 2× the rate). */
+    burstPerTunnel?: number;
+    burstPerIp?: number;
+    /** How long requests wait for a tunnel that lost its connection to come back (default 8 s). */
+    reconnectGraceMs?: number;
   };
   heartbeatIntervalMs: number;
   pingTimeoutMs: number;
@@ -75,13 +85,16 @@ export function loadGatewayConfig(env: Env, readFile: (path: string) => string):
     trustedProxies: (env.GATEWAY_TRUSTED_PROXIES ?? "").split(",").map((s) => s.trim()).filter(Boolean),
     limits: {
       maxTunnels: num(env.GATEWAY_MAX_TUNNELS, 1000),
-      maxStreamsPerTunnel: num(env.GATEWAY_MAX_STREAMS_PER_TUNNEL, 100),
+      maxStreamsPerTunnel: num(env.GATEWAY_MAX_STREAMS_PER_TUNNEL, 250),
       maxRequestBodyBytes: num(env.GATEWAY_MAX_REQUEST_BODY_BYTES, 25 * 1024 * 1024),
       maxResponseBytes: num(env.GATEWAY_MAX_RESPONSE_BYTES, 512 * 1024 * 1024),
-      responseTimeoutMs: num(env.GATEWAY_RESPONSE_TIMEOUT_MS, 60_000),
-      idleTimeoutMs: num(env.GATEWAY_IDLE_TIMEOUT_MS, 120_000),
-      requestsPerSecondPerTunnel: num(env.GATEWAY_RPS_PER_TUNNEL, 100),
-      requestsPerSecondPerIp: num(env.GATEWAY_RPS_PER_IP, 50),
+      responseTimeoutMs: num(env.GATEWAY_RESPONSE_TIMEOUT_MS, 180_000),
+      idleTimeoutMs: num(env.GATEWAY_IDLE_TIMEOUT_MS, 300_000),
+      requestsPerSecondPerTunnel: num(env.GATEWAY_RPS_PER_TUNNEL, 400),
+      requestsPerSecondPerIp: num(env.GATEWAY_RPS_PER_IP, 200),
+      burstPerTunnel: num(env.GATEWAY_BURST_PER_TUNNEL, 4000),
+      burstPerIp: num(env.GATEWAY_BURST_PER_IP, 2000),
+      reconnectGraceMs: num(env.GATEWAY_RECONNECT_GRACE_MS, 8000),
     },
     heartbeatIntervalMs: num(env.GATEWAY_HEARTBEAT_MS, 20_000),
     pingTimeoutMs: num(env.GATEWAY_PING_TIMEOUT_MS, 10_000),

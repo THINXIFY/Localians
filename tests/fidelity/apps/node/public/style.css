@@ -1,0 +1,4 @@
+@font-face { font-family: "Fidelity Sans"; src: url("/geist-latin.woff2") format("woff2"); }
+body { font-family: "Fidelity Sans", system-ui, sans-serif; margin: 0; padding: 24px; }
+section { padding: 12px; margin: 8px 0; border: 1px solid #ccd; }
+.styled-marker { color: rgb(12, 34, 56); }

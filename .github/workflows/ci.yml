@@ -58,6 +58,28 @@ jobs:
         continue-on-error: true
         run: xvfb-run -a env LOCALIANS_VSCODE_DOWNLOAD=1 npx vitest run tests/integration/vscode-host.test.ts
 
+  # Preview fidelity: realistic Next.js, Vite and Node apps opened on localhost and through a real tunnel (gateway with
+  # production default limits + CLI agent) in Chromium, compared request by request. No database needed.
+  preview-fidelity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test -c playwright.fidelity.config.ts
+        env:
+          CI: "1"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: preview-fidelity
+          path: test-results/
+
   # The published `localians` CLI: pack it exactly as `npm publish` would, install the tarball in an empty folder and
   # run it, on every supported OS and Node.js version. Never publishes.
   cli-package:

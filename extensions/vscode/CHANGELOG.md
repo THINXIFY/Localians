@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.1 — complete previews
+
+- Redirects your app sends to its own `http://localhost:<port>` address become relative, so visitors stay on the
+  preview link.
+- Next.js dev servers work without `allowedDevOrigins`, and forms and logins pass your framework's same-origin checks.
+  Other sites' origins are passed on unchanged.
+- Apps served over HTTPS locally, cookies for `Domain=localhost` and large headers work.
+- Faster loading on distant connections; a stalled download or a restarting dev server no longer breaks the page.
+- The Localians log (**Localians: Show Log**) explains requests your dev server refused or failed, once per preview and
+  problem, with the setting to change, and says when your pages call `http://localhost:<port>` from the browser. Only
+  the method, path and port are logged, never query strings or contents.
+- A dev server's refusal of a preview WebSocket reaches visitors as the real 403, not "The app isn't running".
+
 ## 0.2.0 — the Localians sidebar
 
 - **A Localians sidebar** (in the activity bar) for the whole flow: account and status, your running app, project,
