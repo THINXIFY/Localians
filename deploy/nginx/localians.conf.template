@@ -154,6 +154,8 @@ server {
     add_header Strict-Transport-Security "max-age=31536000" always;
     # Slightly above the gateway's own limit (25 MB) so the gateway answers with its branded 413.
     client_max_body_size 26m;
+    # Visitors' request headers: apps with large cookies (the default is 4 x 8 KB).
+    large_client_header_buffers 4 32k;
 
     access_log /var/log/nginx/localians-preview.access.log;
     error_log  /var/log/nginx/localians-preview.error.log warn;
@@ -169,6 +171,11 @@ server {
         # Stream both ways (uploads, server-sent events, large downloads) instead of buffering on disk.
         proxy_buffering off;
         proxy_request_buffering off;
+        # Response headers must fit in one buffer (default 4-8 KB): apps with large session cookies, CSP or preload
+        # lists would otherwise get Nginx's 502. Matches the gateway's own limit.
+        proxy_buffer_size 64k;
+        proxy_buffers 8 64k;
+        proxy_busy_buffers_size 128k;
         proxy_connect_timeout 5s;
         # Long-lived WebSockets (hot reload, live apps). The gateway enforces its own request timeouts.
         proxy_read_timeout 1h;
