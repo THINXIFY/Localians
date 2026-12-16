@@ -1,7 +1,7 @@
 import os from "node:os";
 import * as vscode from "vscode";
 import { ApiError, createApi, type ApiProject } from "@tunnel/cli/api";
-import { explain } from "@tunnel/cli/diagnose";
+import { diagnosticKey, explain } from "@tunnel/cli/diagnose";
 import { detectProject, type LoopbackAddress } from "@tunnel/cli/local";
 import { DEFAULT_DURATION_MINUTES, DURATION_OPTIONS, formatRemaining, isDurationOption } from "@tunnel/shared/durations";
 import { Auth, LoginError, type Credentials } from "./core/auth";
@@ -70,7 +70,7 @@ export class Controller implements vscode.Disposable {
       },
       onDiagnostic: (share, d) => {
         // Once per share and kind of problem: they would otherwise repeat for every request.
-        const key = `${share.sessionId}:${d.kind}`;
+        const key = `${share.sessionId}:${diagnosticKey(d)}`;
         if (this.explained.has(key)) return;
         this.explained.add(key);
         const { message, hint } = explain(d, new URL(share.publicUrl).hostname, share.port);

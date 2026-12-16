@@ -6,7 +6,7 @@ import type { Duplex } from "node:stream";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { Transform } from "node:stream";
 import { jwtVerify } from "jose";
-import { redactPath, sanitizeRequestHeaders, sanitizeResponseHeaders } from "../shared/headers";
+import { isDevControlPath, redactPath, sanitizeRequestHeaders, sanitizeResponseHeaders } from "../shared/headers";
 import {
   CONNECT_PATH,
   CONNECT_TOKEN_AUDIENCE,
@@ -21,9 +21,13 @@ import {
   type GatewayTerminateResponse,
   type GatewayTunnelsResponse,
   H,
+  CONNECTION_WINDOW_BYTES,
   isPreviewLabel,
   LABEL_PATTERN,
+  MAX_HEADER_BYTES,
   PROTOCOL_UPGRADE,
+  SESSION_LIMITS,
+  SESSION_SETTINGS,
 } from "../shared/protocol";
 import type { GatewayConfig } from "./config";
 import { clearCookieHeader, cookieName, deriveAccessKey, GATEWAY_PAGE_HEADERS, loginPage, type LoginMessage, readCookie, safeNext, setCookieHeader, signAccess, verifyAccess } from "./access";
@@ -33,6 +37,15 @@ import { createLogger, type Logger } from "./log";
 import { errorPage, type GatewayErrorKind } from "./pages";
 
 const { NGHTTP2_CANCEL } = http2.constants;
+
+/** Requests waiting for a free stream on one tunnel, and how long they may wait before "busy". */
+const MAX_QUEUED_PER_TUNNEL = 2000;
+const QUEUE_TIMEOUT_MS = 30_000;
+/** Requests (all tunnels) held while a tunnel that just dropped reconnects. */
+const MAX_HELD_REQUESTS = 5000;
+
+/** A request waiting for a stream: exactly one of the two is called. */
+type Waiting = { run: () => void; fail: (kind: GatewayErrorKind) => void };
 
 type Tunnel = {
   label: string;
@@ -44,6 +57,12 @@ type Tunnel = {
   socket: Duplex;
   connectedAt: number;
   activeStreams: number;
+  /** Requests beyond maxStreamsPerTunnel, in arrival order. */
+  queue: Set<Waiting>;
+  /** Ends each request and WebSocket in progress (when its visitor's access is withdrawn). */
+  live: Set<() => void>;
+  /** The CLI said goodbye (Ctrl+C) rather than vanishing: it won't reconnect. */
+  goodbye: boolean;
   /** Cumulative for this connection; reported as-is (the control plane applies the increase). */
   totals: ConnectionCounters;
   /** Who may open the preview. null until the control plane confirms it: requests then get 503 (fail closed). */
@@ -89,6 +108,10 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
   let undelivered: GatewayEvent[] = [];
   /** Labels whose time ran out here: visitors get "expired" instead of "not found" (bounded, in memory). */
   const expiredLabels = new Map<string, number>();
+  /** Labels whose connection was just lost, until when their visitors wait for it to return, and those visitors. */
+  const dropped = new Map<string, number>();
+  const returning = new Map<string, Set<(back: boolean) => void>>();
+  let held = 0;
   const startedAt = Date.now();
 
   function isBlocked(sessionId: string) {
@@ -123,8 +146,8 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
   }
 
   const server = config.tls
-    ? https.createServer({ cert: config.tls.cert, key: config.tls.key, minVersion: "TLSv1.2" }, onRequest)
-    : http.createServer(onRequest);
+    ? https.createServer({ cert: config.tls.cert, key: config.tls.key, minVersion: "TLSv1.2", maxHeaderSize: MAX_HEADER_BYTES }, onRequest)
+    : http.createServer({ maxHeaderSize: MAX_HEADER_BYTES }, onRequest);
   server.headersTimeout = 30_000;
   server.keepAliveTimeout = 65_000;
   server.on("upgrade", (req, socket, head) => {
@@ -296,7 +319,12 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
 
   /** Applies the control plane's policy, and (re)arms the deadline timer from its expiresAt. */
   function setPolicy(tunnel: Tunnel, policy: AccessPolicy) {
+    const previous = tunnel.policy;
     tunnel.policy = policy;
+    // Password set or changed, or visitors signed out: open WebSockets and streams end too, not only new requests.
+    if (previous && policy.mode === "password" && (previous.mode !== "password" || previous.version !== policy.version)) {
+      for (const end of [...tunnel.live]) end();
+    }
     if (tunnel.expiryTimer) clearTimeout(tunnel.expiryTimer);
     tunnel.expiryTimer = null;
     if (policy.expiresAt === undefined) return;
@@ -352,13 +380,78 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
     if (tunnel && !tunnel.closed && timeUp(tunnel)) expire(tunnel);
     if (!tunnel || tunnel.closed) return { error: isExpiredLabel(label) ? "expired" : "not-found" };
     if (!tunnelRate.take(label)) return { error: "rate-limited" };
-    if (tunnel.activeStreams >= config.limits.maxStreamsPerTunnel) return { error: "busy" };
     return { tunnel };
+  }
+
+  /**
+   * Runs a request when the tunnel has a free stream. Pages of dev servers ask for hundreds of files at once, so
+   * requests over the limit wait their turn: refusing them would leave the page with missing pieces.
+   */
+  function whenFree(tunnel: Tunnel, visitor: Duplex | http.ServerResponse, run: () => void, fail: (kind: GatewayErrorKind) => void) {
+    if (tunnel.activeStreams < config.limits.maxStreamsPerTunnel) return run();
+    if (tunnel.queue.size >= MAX_QUEUED_PER_TUNNEL) return fail("busy");
+    const leave = () => {
+      clearTimeout(timer);
+      visitor.off("close", leave);
+      tunnel.queue.delete(entry);
+    };
+    const entry: Waiting = {
+      run: () => (leave(), run()),
+      fail: (kind) => (leave(), fail(kind)),
+    };
+    const timer = setTimeout(() => entry.fail("busy"), QUEUE_TIMEOUT_MS);
+    visitor.on("close", leave);
+    tunnel.queue.add(entry);
+  }
+
+  function releaseStream(tunnel: Tunnel) {
+    tunnel.activeStreams--;
+    for (const next of tunnel.queue) {
+      if (tunnel.closed || tunnel.activeStreams >= config.limits.maxStreamsPerTunnel) return;
+      next.run();
+    }
+  }
+
+  /**
+   * Resolves once a tunnel that just lost its connection is back (true), or when it isn't coming back in time (false).
+   * A Wi-Fi change or a gateway hiccup then delays a page slightly instead of breaking the files it was loading.
+   */
+  function reconnected(label: string, visitor: Duplex | http.ServerResponse) {
+    const until = dropped.get(label);
+    const ms = until === undefined ? 0 : until - Date.now();
+    if (ms <= 0 || held >= MAX_HELD_REQUESTS) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      const waiters = returning.get(label) ?? new Set();
+      returning.set(label, waiters);
+      held++;
+      const settle = (back: boolean) => {
+        if (!waiters.delete(settle)) return;
+        held--;
+        if (!waiters.size) returning.delete(label);
+        clearTimeout(timer);
+        visitor.off("close", gone);
+        resolve(back);
+      };
+      const gone = () => settle(false);
+      const timer = setTimeout(gone, ms);
+      visitor.on("close", gone);
+      waiters.add(settle);
+    });
+  }
+
+  /** The label's tunnel is back, or (back = false) ended for good. */
+  function settleReturning(label: string, back: boolean) {
+    dropped.delete(label);
+    for (const settle of [...(returning.get(label) ?? [])]) settle(back);
   }
 
   // ------------------------------------------------------- public HTTP requests
 
   function onRequest(req: http.IncomingMessage, res: http.ServerResponse) {
+    servePreview(req, res, true);
+  }
+
+  function servePreview(req: http.IncomingMessage, res: http.ServerResponse, mayWait: boolean) {
     // Only origin-form targets: refusing absolute-form ("GET http://other/") prevents open-proxy use.
     if (!req.url || !req.url.startsWith("/")) return sendError(res, "bad-request", true);
     const hostname = parseHostname(req.headers.host);
@@ -370,7 +463,11 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
     const admitted = admit(req, label);
     if ("error" in admitted) {
       if (admitted.error !== "not-found") return sendError(res, admitted.error);
-      void missingKind(label).then((kind) => sendError(res, kind), () => sendError(res, "not-found"));
+      void (mayWait ? reconnected(label, res) : Promise.resolve(false)).then((back) => {
+        if (res.destroyed) return;
+        if (back) return servePreview(req, res, false);
+        return missingKind(label).then((kind) => sendError(res, kind), () => sendError(res, "not-found"));
+      });
       return;
     }
     const { tunnel } = admitted;
@@ -383,11 +480,13 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
     const blocked = accessBlock(req, tunnel);
     if (blocked === "unavailable") return sendError(res, "unavailable");
     if (blocked === "protected") return sendLogin(req, res, 401);
+    if (isDevControlPath(req.url)) return sendError(res, "dev-control");
 
     const declared = Number(req.headers["content-length"] ?? 0);
     if (declared > config.limits.maxRequestBodyBytes) return sendError(res, "too-large", true);
 
-    forwardHttp(req, res, tunnel, hostname);
+    // Access is checked again when a queued request's turn comes: a password may have been set meanwhile.
+    whenFree(tunnel, res, () => (accessBlock(req, tunnel) ? sendError(res, "protected") : forwardHttp(req, res, tunnel, hostname)), (kind) => sendError(res, kind));
   }
 
   function forwardHttp(req: http.IncomingMessage, res: http.ServerResponse, tunnel: Tunnel, hostname: string) {
@@ -405,12 +504,15 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
     tunnel.activeStreams++;
     tunnel.totals.requests++;
 
+    const cut = () => res.destroy();
+    tunnel.live.add(cut);
     let finished = false;
     const finish = () => {
       if (finished) return;
       finished = true;
-      tunnel.activeStreams--;
       clearTimeout(responseTimer);
+      tunnel.live.delete(cut);
+      releaseStream(tunnel);
       log("info", "request", {
         label: tunnel.label,
         method: req.method,
@@ -429,8 +531,11 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
       sendError(res, "local-timeout");
     });
 
+    let responded = false;
     const body = counter((n) => {
       tunnel.totals.bytesIn += n;
+      // The app can't answer before it has the whole upload: count its time from the last byte, not the first.
+      if (!responded) responseTimer.refresh();
     }, config.limits.maxRequestBodyBytes);
     body.on("error", () => {
       stream.close(NGHTTP2_CANCEL);
@@ -444,7 +549,9 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
       finish();
     });
 
+    let complete = false;
     stream.on("response", (h) => {
+      responded = true;
       clearTimeout(responseTimer);
       const failure = h[H.error];
       if (failure) {
@@ -461,9 +568,20 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
         stream.close(NGHTTP2_CANCEL);
         res.destroy();
       });
+      stream.on("end", () => {
+        complete = true;
+        // A closing tunnel ends its streams as if they had finished: break the response off instead, so a cut-off
+        // file is never taken (or cached) for a whole one.
+        if (tunnel.closed || tunnel.session.destroyed) res.destroy();
+      });
       stream.pipe(out).pipe(res);
     });
     stream.on("error", () => sendError(res, "bad-gateway"));
+    // The app broke off mid-response or the tunnel dropped: end the visitor's response too, so the browser can
+    // report or retry it instead of waiting forever.
+    stream.on("close", () => {
+      if (!complete && !res.writableEnded) sendError(res, "bad-gateway");
+    });
   }
 
   // ------------------------------------------------------------- upgrades
@@ -523,7 +641,12 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
     const session = http2.connect("http://localians-agent", {
       createConnection: () => socket,
       peerMaxConcurrentStreams: config.limits.maxStreamsPerTunnel,
-      settings: { enablePush: false, initialWindowSize: 1024 * 1024 },
+      ...SESSION_LIMITS,
+      settings: SESSION_SETTINGS,
+    });
+    session.on("connect", () => session.setLocalWindowSize(CONNECTION_WINDOW_BYTES));
+    session.on("goaway", (code) => {
+      if (code === http2.constants.NGHTTP2_NO_ERROR) tunnel.goodbye = true;
     });
     session.on("error", (error) => log("warn", "tunnel session error", { label: claims.label, error: error.message }));
 
@@ -536,13 +659,16 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
       socket,
       connectedAt: Date.now(),
       activeStreams: 0,
+      queue: new Set(),
+      live: new Set(),
+      goodbye: false,
       totals: { bytesIn: 0, bytesOut: 0, requests: 0 },
       policy: null,
       expiryTimer: null,
       closed: false,
     };
-    session.on("close", () => closeTunnel(tunnel, "connection closed"));
-    socket.on("close", () => closeTunnel(tunnel, "socket closed"));
+    session.on("close", () => closeTunnel(tunnel, "connection closed", !tunnel.goodbye));
+    socket.on("close", () => closeTunnel(tunnel, "socket closed", !tunnel.goodbye));
 
     // The control plane confirms the session before any traffic is routed to it, so a session
     // that was stopped or revoked can't serve even briefly. If the control plane is unreachable
@@ -564,23 +690,33 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
     labelStates.delete(claims.label);
     expiredLabels.delete(claims.label); // a new session on a custom name revives the link
     if (previous) closeTunnel(previous, "replaced by reconnect");
+    settleReturning(claims.label, true);
     log("info", "tunnel connected", { label: claims.label, sessionId: claims.sid });
   }
 
   /** Public browser WebSocket → tunnel stream → local server, raw bytes after the 101. */
-  function forwardWebSocket(req: http.IncomingMessage, socket: Duplex, head: Buffer, label: string, hostname: string) {
+  function forwardWebSocket(req: http.IncomingMessage, socket: Duplex, head: Buffer, label: string, hostname: string, mayWait = true) {
     if (String(req.headers.upgrade ?? "").toLowerCase() !== "websocket") return writeRawError(socket, "bad-request");
     const admitted = admit(req, label);
     if ("error" in admitted) {
       if (admitted.error !== "not-found") return writeRawError(socket, admitted.error);
-      void missingKind(label).then((kind) => writeRawError(socket, kind), () => writeRawError(socket, "not-found"));
+      void (mayWait ? reconnected(label, socket) : Promise.resolve(false)).then((back) => {
+        if (socket.destroyed) return;
+        if (back) return forwardWebSocket(req, socket, head, label, hostname, false);
+        return missingKind(label).then((kind) => writeRawError(socket, kind), () => writeRawError(socket, "not-found"));
+      });
       return;
     }
     const { tunnel } = admitted;
     // WebSockets need the same access as pages: a protected preview's socket needs a valid visitor cookie.
     const blocked = accessBlock(req, tunnel);
     if (blocked) return writeRawError(socket, blocked);
+    if (isDevControlPath(req.url!)) return writeRawError(socket, "dev-control");
+    whenFree(tunnel, socket, () => (accessBlock(req, tunnel) ? writeRawError(socket, "protected") : openWebSocket(req, socket, head, tunnel, hostname)), (kind) => writeRawError(socket, kind));
+  }
 
+  function openWebSocket(req: http.IncomingMessage, socket: Duplex, head: Buffer, tunnel: Tunnel, hostname: string) {
+    const { label } = tunnel;
     const host = publicHost(req, hostname);
     const headers = sanitizeRequestHeaders(req.headers, { clientIp: clientIp(req), host, proto: config.publicProto });
     headers[H.originalHost] = host;
@@ -598,11 +734,13 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
     const release = () => {
       if (released) return;
       released = true;
-      tunnel.activeStreams--;
       clearTimeout(timer);
       stream.close(NGHTTP2_CANCEL);
       socket.destroy();
+      tunnel.live.delete(release);
+      releaseStream(tunnel);
     };
+    tunnel.live.add(release);
     const timer = setTimeout(() => writeRawError(socket, "local-timeout"), config.limits.responseTimeoutMs);
     socket.on("close", release);
     stream.on("close", release);
@@ -643,11 +781,17 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
 
   // ------------------------------------------------------------ lifecycle
 
-  function closeTunnel(tunnel: Tunnel, reason: string) {
+  /** `mayReturn`: the connection was lost rather than ended, so the CLI is expected to reconnect within seconds. */
+  function closeTunnel(tunnel: Tunnel, reason: string, mayReturn = false) {
     if (tunnel.closed) return;
     tunnel.closed = true;
     if (tunnel.expiryTimer) clearTimeout(tunnel.expiryTimer);
-    if (tunnels.get(tunnel.label) === tunnel) tunnels.delete(tunnel.label);
+    if (tunnels.get(tunnel.label) === tunnel) {
+      tunnels.delete(tunnel.label);
+      if (mayReturn && !isBlocked(tunnel.sessionId)) holdFor(tunnel.label);
+      else settleReturning(tunnel.label, false);
+    }
+    for (const waiting of [...tunnel.queue]) waiting.fail("bad-gateway");
     if (!tunnel.session.destroyed) tunnel.session.destroy();
     tunnel.socket.destroy();
     log("info", "tunnel closed", { label: tunnel.label, sessionId: tunnel.sessionId, reason });
@@ -655,19 +799,36 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
     void deliver([{ type: "disconnected", sessionId: tunnel.sessionId, connectionId: tunnel.connectionId, ...tunnel.totals, reason }]);
   }
 
+  function holdFor(label: string) {
+    dropped.set(label, Date.now() + (config.limits.reconnectGraceMs ?? 8000));
+    if (dropped.size > 10_000) {
+      for (const [l, until] of dropped) if (until <= Date.now()) dropped.delete(l);
+    }
+  }
+
+  /** Bytes received on the tunnel: on a slow uplink a PING reply can queue behind a large response. */
+  const received = (tunnel: Tunnel) => (tunnel.socket as Duplex & { bytesRead?: number }).bytesRead ?? 0;
+
   async function heartbeat() {
     const live = [...tunnels.values()].filter((t) => !t.closed);
-    // Liveness: an unanswered HTTP/2 PING closes the tunnel so visitors get an error, not a hang.
+    // Liveness: a tunnel that answers no HTTP/2 PING and sends nothing else either is closed, so visitors get an
+    // error, not a hang.
     for (const tunnel of live) {
-      const timeout = setTimeout(() => closeTunnel(tunnel, "ping timeout"), config.pingTimeoutMs);
+      let before = received(tunnel);
+      const timeout = setInterval(() => {
+        const now = received(tunnel);
+        if (!tunnel.closed && now > before) return void (before = now);
+        clearInterval(timeout);
+        closeTunnel(tunnel, "ping timeout", true);
+      }, config.pingTimeoutMs);
       try {
         tunnel.session.ping((err) => {
-          clearTimeout(timeout);
-          if (err) closeTunnel(tunnel, "ping failed");
+          clearInterval(timeout);
+          if (err) closeTunnel(tunnel, "ping failed", true);
         });
       } catch {
-        clearTimeout(timeout);
-        closeTunnel(tunnel, "ping failed");
+        clearInterval(timeout);
+        closeTunnel(tunnel, "ping failed", true);
       }
     }
     const events: GatewayEvent[] = live.map((t) => ({ type: "heartbeat", sessionId: t.sessionId, connectionId: t.connectionId, ...t.totals }));
@@ -778,7 +939,7 @@ export function createGateway(config: GatewayConfig, deps: { log?: Logger; repor
     /** Drops one tunnel's connection (operator action; also simulates a network failure in tests). */
     disconnect(label: string, reason = "disconnected by operator") {
       const tunnel = tunnels.get(label);
-      if (tunnel) closeTunnel(tunnel, reason);
+      if (tunnel) closeTunnel(tunnel, reason, true);
       return Boolean(tunnel);
     },
     async listen() {

@@ -168,6 +168,28 @@ describe("password-protected previews", () => {
     t.agent.stop();
   });
 
+  it("ends WebSockets already open when visitors are signed out", async () => {
+    const t = await protectedShare("Socket Cut");
+    const { cookie } = await signIn(t.host, t.password);
+    const { ok, ws } = await openSocket(t.host, cookie);
+    expect(ok).toBe(true);
+    const closed = new Promise((r) => ws.once("close", () => r("closed")));
+    await signOutVisitors(t.user.id, t.project.id);
+    expect(await closed).toBe("closed");
+    expect((await openSocket(t.host, cookie)).status).toBe(401);
+    t.agent.stop();
+  });
+
+  it("keeps asking for the password across a reconnect, also for requests that waited for it", async () => {
+    const t = await protectedShare("Reconnect Lock");
+    const before = app.seen.length;
+    gateway.disconnect(t.session.label);
+    const waited = await Promise.all([1, 2, 3].map(() => publicRequest(gatewayPort, t.host, "/")));
+    expect(waited.map((r) => r.status)).toEqual([401, 401, 401]);
+    expect(app.seen.length).toBe(before);
+    t.agent.stop();
+  });
+
   it("rejects cookies from another preview, tampered cookies and expired ones", async () => {
     const a = await protectedShare("Cookie A");
     const b = await protectedShare("Cookie B");

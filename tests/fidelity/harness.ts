@@ -17,7 +17,8 @@ const API_SECRET = "fidelity-gateway-api-secret-0123456789abcdef";
  * stub control plane that confirms every session as public, and the real CLI agent forwarding to a local port.
  * Visitors reach `http://<label>.preview.test:<port>` (the browser maps *.preview.test to 127.0.0.1).
  */
-export async function startFidelityGateway(env: Record<string, string> = {}) {
+export async function startFidelityGateway(env: Record<string, string> = {}, { expiresInMs }: { expiresInMs?: number } = {}) {
+  const expiresAt = expiresInMs ? Date.now() + expiresInMs : undefined;
   const logs: string[] = [];
   const config = loadGatewayConfig(
     {
@@ -35,7 +36,7 @@ export async function startFidelityGateway(env: Record<string, string> = {}) {
   config.port = 0;
   config.adminPort = null;
   const report = async (events: { sessionId: string }[]): Promise<GatewayEventsResponse> => ({
-    sessions: Object.fromEntries(events.map((e) => [e.sessionId, { action: "continue" as const, policy: { mode: "public" as const, version: 1, ttlS: 3600 } }])),
+    sessions: Object.fromEntries(events.map((e) => [e.sessionId, { action: "continue" as const, policy: { mode: "public" as const, version: 1, ttlS: 3600, expiresAt } }])),
   });
   const gateway = createGateway(config, {
     log: createLogger((line) => logs.push(line)),

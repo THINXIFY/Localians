@@ -4,7 +4,7 @@ import { createInterface } from "node:readline/promises";
 import { startAgent, type AgentState } from "./agent";
 import { ApiError, createApi, type ApiProject, type ApiUser } from "./api";
 import { formatRemaining } from "../shared/durations";
-import { explain, nextConfigMissesDevOrigins, type Diagnostic } from "./diagnose";
+import { diagnosticKey, explain, nextConfigMissesDevOrigins, type Diagnostic } from "./diagnose";
 import { detectProject, findLocalAddress } from "./local";
 import {
   accountKey,
@@ -590,10 +590,10 @@ export async function share(port: number, options: Options): Promise<number> {
   // 6. Connect, print the URL, forward until stopped.
   const previewHost = new URL(session.publicUrl).hostname;
   // Each kind of problem is explained once per share (it would repeat for every request), never with request contents.
-  const explained = new Set<Diagnostic["kind"]>();
+  const explained = new Set<string>();
   const onDiagnostic = (d: Diagnostic) => {
-    if (explained.has(d.kind)) return;
-    explained.add(d.kind);
+    if (explained.has(diagnosticKey(d))) return;
+    explained.add(diagnosticKey(d));
     const { message, hint } = explain(d, previewHost, port);
     out(`  ${c.yellow("!")} ${message}`);
     out(`    ${c.dim(hint)}`);
@@ -641,8 +641,8 @@ export async function share(port: number, options: Options): Promise<number> {
           out(`  ${c.dim(`Keep this window open while you share. Press Ctrl+C to stop sharing. To share another app, run \`${run("share <port>")}\` in a new terminal.`)}`);
           out();
           const app = detectProject(process.cwd());
-          if (app.framework === "NEXTJS" && nextConfigMissesDevOrigins(app.root)) {
-            explained.add("next-dev-origin");
+          if (options.hostHeader === "preserve" && app.framework === "NEXTJS" && nextConfigMissesDevOrigins(app.root)) {
+            explained.add(diagnosticKey({ kind: "next-dev-origin", method: "", path: "", status: 403 }));
             out(`  ${c.yellow("!")} Next.js in development needs to allow the preview's origin, or pages won't become interactive for visitors.`);
             out(`    Add to next.config, then restart \`next dev\`:  allowedDevOrigins: ["${previewHost}"]`);
             out();

@@ -209,7 +209,7 @@ export async function startTestGateway(controlPlaneUrl: string, logs: string[] =
         maxStreamsPerTunnel: 100,
         maxRequestBodyBytes: 2 * 1024 * 1024,
         maxResponseBytes: 8 * 1024 * 1024,
-        responseTimeoutMs: 3000,
+        responseTimeoutMs: 8000,
         idleTimeoutMs: 10_000,
         requestsPerSecondPerTunnel: 1000,
         requestsPerSecondPerIp: 1000,

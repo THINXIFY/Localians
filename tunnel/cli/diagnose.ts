@@ -12,34 +12,20 @@ export type Diagnostic = {
     /** Next.js refused a dev resource (HMR socket, /_next/…) for the preview's origin: allowedDevOrigins. */
     | "next-dev-origin"
     /** Vite refused the Host header (server.allowedHosts), with --host-header preserve. */
-    | "vite-host";
+    | "vite-host"
+    /** A page or script calls http://localhost:<port>: for visitors that is their own computer. */
+    | "localhost-url";
   method: string;
   path: string;
   status: number;
   websocket?: boolean;
   code?: string;
+  /** For localhost-url: the port the app's code calls. */
+  targetPort?: number;
 };
 
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-/**
- * The CLI tells the app it runs on localhost:<port> (Host rewrite), so apps that build absolute redirects from the
- * Host header send visitors to `http://localhost:<port>/…` — the visitor's own machine. Such a redirect is made
- * relative, which browsers resolve against the preview URL. Any other value (other hosts or ports, relative paths,
- * malformed URLs) is returned unchanged.
- */
-export function localizeRedirect(value: string, port: number) {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return value;
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return value;
-  if (!LOCAL_HOSTS.has(url.hostname) || Number(url.port || (url.protocol === "https:" ? 443 : 80)) !== port) return value;
-  if (url.username || url.password) return value;
-  return `${url.pathname}${url.search}${url.hash}`;
-}
+/** Problems are explained once per share: this identifies "the same problem". */
+export const diagnosticKey = (d: Diagnostic) => `${d.kind}:${d.targetPort ?? ""}`;
 
 const isNextDevPath = (p: string) => p.startsWith("/_next/") || p.startsWith("/__nextjs");
 
@@ -66,6 +52,16 @@ export function explain(d: Diagnostic, previewHost: string, port: number): { mes
         message: `Vite refused the preview's Host header (${what} → 403).`,
         hint: `Share without --host-header preserve, or add it to vite.config:  server: { allowedHosts: ["${previewHost}"] }`,
       };
+    case "localhost-url": {
+      const url = `http://localhost:${d.targetPort}`;
+      const own = d.targetPort === port;
+      return {
+        message: `${d.path} calls ${url}. In a visitor's browser that is their own computer, so those requests will fail.`,
+        hint: own
+          ? `Use relative URLs in browser code (/api/… instead of ${url}/api/…).`
+          : `Send them through the app you share: proxy /api to ${url} (Vite server.proxy, Next.js rewrites, Angular proxyConfig) and call /api/… from the browser.`,
+      };
+    }
     case "local-unreachable":
       return {
         message: `Your app on localhost:${port} didn't accept a request (${what}${d.code ? `, ${d.code}` : ""}).`,
@@ -82,8 +78,8 @@ export function explain(d: Diagnostic, previewHost: string, port: number): { mes
 }
 
 /**
- * Next.js projects whose next.config doesn't mention allowedDevOrigins. Next.js 16 blocks its dev server's
- * HMR connection for other origins, and pages in development then never hydrate for preview visitors.
+ * Next.js projects whose next.config doesn't mention allowedDevOrigins. Only matters with --host-header preserve:
+ * Next.js 16 then sees the public origin, blocks its dev connection, and pages never hydrate for preview visitors.
  */
 export function nextConfigMissesDevOrigins(root: string) {
   for (const name of ["next.config.js", "next.config.mjs", "next.config.ts", "next.config.cjs", "next.config.mts"]) {

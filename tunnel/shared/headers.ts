@@ -29,6 +29,22 @@ const SPOOFABLE_FORWARDING = new Set([
   "cf-connecting-ip",
 ]);
 
+/**
+ * Dev server endpoints that act on the developer's computer (open files in the editor, attach the Node.js inspector,
+ * restart the server, change its settings, expose its tools to AI agents). Pages don't need them to work, and visitors
+ * must never reach them.
+ */
+const DEV_CONTROL = /\/(?:__nextjs_(?:launch-editor|attach-nodejs-inspector|restart_dev|devtools_config|disable_dev_indicator)|_next\/mcp|__open-in-editor|__open-stack-frame-in-editor|webpack-dev-server\/(?:open-editor|invalidate))(?:\/|$)/i;
+
+export function isDevControlPath(url: string) {
+  const path = url.split(/[?#]/)[0];
+  try {
+    return DEV_CONTROL.test(path) || DEV_CONTROL.test(decodeURIComponent(path).replace(/\/{2,}/g, "/"));
+  } catch {
+    return DEV_CONTROL.test(path);
+  }
+}
+
 /** Localians control headers: only the gateway may set these. */
 const INTERNAL_PREFIX = "x-localians-";
 

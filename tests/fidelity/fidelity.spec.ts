@@ -25,6 +25,7 @@ type Report = {
 type Extra = (page: Page, origin: string) => Promise<Record<string, string>>;
 
 const SECTIONS = {
+  nextStock: ["nav", "hero", "features", "counter-section", "items-section", "form-section", "events-section", "time-section", "action-section", "links"],
   next: ["nav", "hero", "features", "counter-section", "items-section", "form-section", "events-section", "time-section", "action-section", "links"],
   vite: ["hero", "features", "counter-section", "items-section", "form-section", "events-section", "time-section"],
   node: ["hero", "items-section", "form-section", "events-section", "ws-section", "time-section", "login-section"],
@@ -109,20 +110,23 @@ async function exercise(page: Page, origin: string, app: App, extra: Extra, c: R
   Object.assign(c, await extra(page, origin));
 }
 
+const nextExtra: Extra = async (page) => {
+  const out: Record<string, string> = {};
+  await page.getByTestId("product-link").click();
+  await expect(page.getByRole("heading", { name: "Product beta" })).toBeVisible();
+  out.clientNav = "beta";
+  await page.goBack();
+  await page.getByRole("button", { name: "Run server action" }).click();
+  await expect(page.getByTestId("product-from")).toHaveText("action");
+  out.serverAction = new URL(page.url()).pathname;
+  await page.goto(new URL("/", page.url()).href);
+  out.hmr = await hotReload(page, appFile("next", "app", "hmr.js"));
+  return out;
+};
+
 const extras: Record<App, Extra> = {
-  async next(page) {
-    const out: Record<string, string> = {};
-    await page.getByTestId("product-link").click();
-    await expect(page.getByRole("heading", { name: "Product beta" })).toBeVisible();
-    out.clientNav = "beta";
-    await page.goBack();
-    await page.getByRole("button", { name: "Run server action" }).click();
-    await expect(page.getByTestId("product-from")).toHaveText("action");
-    out.serverAction = new URL(page.url()).pathname;
-    await page.goto(new URL("/", page.url()).href);
-    out.hmr = await hotReload(page, appFile("next", "app", "hmr.js"));
-    return out;
-  },
+  next: nextExtra,
+  nextStock: nextExtra,
   async vite(page) {
     return { hmr: await hotReload(page, appFile("vite", "src", "hmr.js")) };
   },
@@ -165,7 +169,7 @@ test.afterAll(async () => {
   await gateway.gateway.close();
 });
 
-for (const app of ["node", "vite", "next"] as const) {
+for (const app of ["node", "vite", "next", "nextStock"] as const) {
   test(`${app}: the preview behaves exactly like localhost`, async ({ browser }) => {
     const localOrigin = `http://localhost:${FIDELITY_PORTS[app]}`;
     // Warm up (first compiles), as a developer's app already is when they share it: both runs then compare like for like.
@@ -202,8 +206,8 @@ for (const app of ["node", "vite", "next"] as const) {
   });
 }
 
-test("next with a stock next.config: the CLI explains allowedDevOrigins instead of failing silently", async ({ browser }) => {
-  const share = await shareLocalPort(gateway.port, FIDELITY_PORTS.nextStock);
+test("next with a stock next.config and --host-header preserve: the CLI explains allowedDevOrigins instead of failing silently", async ({ browser }) => {
+  const share = await shareLocalPort(gateway.port, FIDELITY_PORTS.nextStock, { hostHeader: "preserve" });
   await expect.poll(() => previewStatus(gateway.port, share.origin)).not.toBe(404);
   const context = await browser.newContext();
   const page = await context.newPage();

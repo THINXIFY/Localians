@@ -2,7 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { classifyResponse, explain, localizeRedirect, nextConfigMissesDevOrigins } from "@tunnel/cli/diagnose";
+import { classifyResponse, explain, nextConfigMissesDevOrigins } from "@tunnel/cli/diagnose";
+import { localizeRedirect } from "@tunnel/cli/localize";
 import { loadGatewayConfig } from "@tunnel/gateway/config";
 import { RateLimiter } from "@tunnel/gateway/limits";
 
@@ -13,6 +14,13 @@ describe("redirects to the local origin", () => {
     expect(localizeRedirect("http://127.0.0.1:5173/a", 5173)).toBe("/a");
     expect(localizeRedirect("http://[::1]:8080/b", 8080)).toBe("/b");
     expect(localizeRedirect("http://localhost/c", 80)).toBe("/c");
+  });
+
+  it("can't be turned into a redirect to another site", () => {
+    for (const path of ["//evil.com/x", "/\\evil.com/x", "///evil.com"]) {
+      const relative = localizeRedirect(`http://localhost:3000${path}`, 3000);
+      expect(new URL(relative, "https://shop.preview.localians.com/a").host).toBe("shop.preview.localians.com");
+    }
   });
 
   it("are left alone when they go anywhere else", () => {

@@ -19,6 +19,20 @@
 export const PROTOCOL_UPGRADE = "localians-tunnel/1";
 export const CONNECT_PATH = "/v1/connect";
 
+/** Largest header block accepted from browsers and apps (session cookies, CSP and preload lists outgrow Node's 16 KB). */
+export const MAX_HEADER_BYTES = 64 * 1024;
+
+/**
+ * HTTP/2 tuning, used by both ends. A sender may have at most one window of unacknowledged data in flight, so the
+ * protocol's default of 64 KB *per connection* limits the whole tunnel to 64 KB per round trip (~0.4 MB/s at 150 ms)
+ * and lets a single stalled download block everything else. Streams get 512 KB each, the connection room for
+ * many. The connection window is also the most a tunnel's stalled visitors can make the gateway hold in memory.
+ */
+export const CONNECTION_WINDOW_BYTES = 8 * 1024 * 1024;
+export const SESSION_SETTINGS = { enablePush: false, initialWindowSize: 512 * 1024, maxHeaderListSize: 128 * 1024 };
+/** maxSessionMemory (MB) must exceed the connection window: Node refuses new streams above it. */
+export const SESSION_LIMITS = { maxSessionMemory: 32, maxSendHeaderBlockLength: 128 * 1024, maxHeaderListPairs: 512 };
+
 /** Request headers the gateway adds on each forwarded stream. */
 export const H = {
   originalHost: "x-localians-original-host",

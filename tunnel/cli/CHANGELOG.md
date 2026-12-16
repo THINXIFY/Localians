@@ -12,17 +12,24 @@ Previews show your whole app, not just its first HTML.
 - Redirects your app sends to its own `http://localhost:<port>` address (common when apps build absolute URLs from the
   `Host` header) are passed on as relative redirects, so visitors stay on the preview link instead of being sent to
   their own computer. Redirects anywhere else are unchanged.
-- When a dev server refuses a preview WebSocket without an HTTP answer (Next.js does this for origins not in
-  `allowedDevOrigins`), visitors now get its real refusal (403) instead of "The app isn't running" (502).
+- Next.js dev servers work without `allowedDevOrigins`, and forms and logins pass the same-origin checks of Django,
+  SvelteKit, Astro and others: requests from the preview's own pages reach your app with its `http://localhost:<port>`
+  origin. Other sites' origins are passed on unchanged, so your app's cross-site protection keeps working. Turn it off
+  with `--host-header preserve`.
+- Cookies your app sets for `Domain=localhost` are kept by visitors' browsers.
+- Apps served over HTTPS locally (`vite --https`, `next dev --experimental-https`) can be shared.
+- Large pages load many times faster on distant connections, and one stalled download no longer holds up the others.
+- Requests wait a few seconds for a dev server that is restarting instead of failing at once.
+- Live streams (server-sent events) are closed when the visitor leaves; they used to pile up until the preview froze.
+- Responses with large headers (up to 64 KB) pass through.
+- When a dev server refuses a preview WebSocket without an HTTP answer, visitors get its real refusal (403) instead of
+  "The app isn't running" (502).
 
 ### Added
 
-- `localians share` explains requests your dev server refused or failed, once per kind of problem, with the exact
-  setting to change: Next.js `allowedDevOrigins` (with your preview's host), Vite `server.allowedHosts` (with
-  `--host-header preserve`), app not running or timing out. Only the method and path are shown, never query strings,
-  headers or contents.
-- For Next.js projects whose `next.config` doesn't set `allowedDevOrigins`, `localians share` says up front that
-  pages won't become interactive for visitors in `next dev`, and prints the line to add.
+- `localians share` explains requests your dev server refused or failed, once per problem, with the exact setting to
+  change, and says when your pages call `http://localhost:<port>` from the browser, which can't work for visitors. Only
+  the method, path and port are shown, never query strings, headers or contents.
 
 Compatible with every Localians server that supports 0.2.0; 0.2.0 keeps working too.
 
