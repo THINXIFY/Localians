@@ -398,11 +398,15 @@ Tests use the `localians_test` database (migrated and emptied on every run); the
 ## Troubleshooting
 
 - **A Next.js preview loads but isn't interactive (no client components, API-loaded content or hot reload)** —
-  `next dev` refuses its HMR connection for origins not in `allowedDevOrigins`, and pages then never hydrate. Add the
-  preview host to `next.config` and restart `next dev`: `allowedDevOrigins: ["<label>.<preview domain>"]` (the CLI
+  only with a CLI/extension before 0.2.1 or `--host-header preserve`: `next dev` refuses its HMR connection for origins
+  not in `allowedDevOrigins`, and pages then never hydrate. (Since 0.2.1 the preview's own requests reach the app with
+  its localhost origin; other sites' origins are passed on unchanged, so the app's cross-site checks still apply.) Add
+  the preview host to `next.config` and restart `next dev`: `allowedDevOrigins: ["<label>.<preview domain>"]` (the CLI
   prints the exact line), or `"*.<preview domain>"` for every preview link — which also lets other previews the
   developer opens reach their dev server's dev resources. Server actions need nothing more (the gateway sends
   `X-Forwarded-Host`). `next build && next start` needs no setting.
+- **A page works for the developer but loads no data for visitors** — its browser code calls `http://localhost:<other
+  port>`, the visitor's own computer. Proxy it through the shared dev server (Vite `server.proxy`, Next.js `rewrites`).
 - **Vite rejects the host** — only with `--host-header preserve`; add the preview host to `server.allowedHosts`.
   Never `allowedHosts: true`.
 - **Parts of an app are missing in a preview** — the CLI names refused or failed requests and the fix; `--verbose`

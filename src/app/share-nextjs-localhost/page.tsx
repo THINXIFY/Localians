@@ -7,7 +7,7 @@ import { routes } from "@/lib/site";
 export const metadata: Metadata = pageMetadata({
   title: "Share a Next.js App from Localhost",
   description:
-    "Share your Next.js dev server on localhost:3000 with an HTTPS preview link: one command, the allowedDevOrigins setting for hot reload, and tips for client demos.",
+    "Share your Next.js dev server on localhost:3000 with an HTTPS preview link: one command, hot reload included, and tips for client demos.",
   path: routes.shareNextjs,
 });
 
@@ -15,7 +15,7 @@ const faq: FaqItem[] = [
   {
     question: "Why does the page load but buttons and live updates don't work?",
     answer:
-      "next dev blocks its development connection for origins it doesn't know, so the page never becomes interactive for visitors. Add your preview link's host (the CLI prints the exact line) to allowedDevOrigins in next.config and restart next dev.",
+      "That happens with Localians CLI versions before 0.2.1: next dev refused its development connection through the preview. Run npx localians@latest, or add your preview link's host to allowedDevOrigins in next.config and restart next dev.",
   },
   {
     question: "Does it work with the App Router, API routes and middleware?",
@@ -57,20 +57,14 @@ export default function ShareNextjsPage() {
           <code className="font-mono">preview.localians.com</code>. Keep the command running while you share; press Ctrl+C to stop.
         </p>
 
-        <h2>3. Allow your preview link in next.config</h2>
+        <h2>Older versions only: allow your preview link in next.config</h2>
         <p>
-          <code className="font-mono">next dev</code> only serves its development connection to origins you allow. Without it, visitors see the
-          server-rendered page, but it never becomes interactive: client components, forms and data loaded in the browser don&apos;t work. Add
-          your preview link&apos;s host to <code className="font-mono">next.config.ts</code> (the CLI prints the exact line), then restart{" "}
-          <code className="font-mono">next dev</code>:
+          Since version 0.2.1 of the Localians CLI and VS Code extension, pages are interactive and hot reload works with no setting. With an
+          older version, or with <code className="font-mono">--host-header preserve</code>, <code className="font-mono">next dev</code> refuses its
+          development connection and visitors only get the server-rendered page. Then add your preview link&apos;s host to{" "}
+          <code className="font-mono">next.config.ts</code> and restart <code className="font-mono">next dev</code>:
         </p>
         <CodeLine>{`allowedDevOrigins: ["your-app.preview.localians.com"]`}</CodeLine>
-        <p>
-          <code className="font-mono">&quot;*.preview.localians.com&quot;</code> allows every preview link, handy with random links, but also lets
-          other preview pages you open reach your dev server&apos;s development resources while it runs. Prefer the exact host; a custom preview
-          name keeps it stable. Server actions need no extra setting: Localians sends the preview&apos;s host in{" "}
-          <code className="font-mono">X-Forwarded-Host</code>.
-        </p>
 
         <h2>What your app sees</h2>
         <ul>

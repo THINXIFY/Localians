@@ -46,16 +46,14 @@ export default function FrameworksPage() {
         <p>Usually port 3000.</p>
         <CodeLine>{"npm run dev\nnpx localians share 3000"}</CodeLine>
         <p>
-          <strong>Required in development:</strong> <code className="font-mono">next dev</code> blocks its development connection for origins it
-          doesn&apos;t know. Without it, visitors see the server-rendered page, but buttons, forms, client components and data loaded in the
-          browser don&apos;t work. Add your preview link&apos;s host to <code className="font-mono">next.config</code> (the CLI prints the exact
-          line), then restart <code className="font-mono">next dev</code>:
+          Works without changes, hot reload and server actions included, with Localians CLI and VS Code extension 0.2.1 or newer. Only with an
+          older version, or with <code className="font-mono">--host-header preserve</code>, <code className="font-mono">next dev</code> refuses
+          its development connection and pages never become interactive: then add your preview link&apos;s host to{" "}
+          <code className="font-mono">next.config</code> and restart <code className="font-mono">next dev</code>:
         </p>
         <CodeLine>{`allowedDevOrigins: ["your-app.preview.localians.com"]`}</CodeLine>
         <p>
-          With a new random link each time, <code className="font-mono">&quot;*.preview.localians.com&quot;</code> allows all of them; it also
-          lets other preview pages you open reach your dev server&apos;s development resources while it runs, so prefer the exact host (custom
-          preview names keep it the same). A production build (<code className="font-mono">next build && next start</code>) needs no setting. More in{" "}
+          More in{" "}
           <Link href={routes.shareNextjs} className="text-fg underline underline-offset-4">
             sharing a Next.js app
           </Link>
@@ -106,6 +104,17 @@ export default function FrameworksPage() {
           </li>
         </ul>
         <CodeLine>npx localians share 8000</CodeLine>
+        <h2 id="api-on-another-port">A frontend and an API on two ports</h2>
+        <p>
+          A preview link opens one port. If your frontend&apos;s browser code calls{" "}
+          <code className="font-mono">http://localhost:5000</code>, that means the visitor&apos;s own computer, so those requests fail for everyone
+          but you. Let the dev server you share pass them on, and call <code className="font-mono">/api/…</code> in the browser. With Vite:
+        </p>
+        <CodeLine>{`server: { proxy: { "/api": "http://localhost:5000" } }`}</CodeLine>
+        <p>
+          Next.js does the same with <code className="font-mono">rewrites</code>, Angular with <code className="font-mono">proxyConfig</code>. The
+          CLI tells you when it sees such a URL in your pages or scripts.
+        </p>
         <p>
           By default your app sees requests as coming to <code className="font-mono">localhost:&lt;port&gt;</code>, which keeps host checks happy. If
           your app builds absolute links from the request host, those links will point at localhost — use{" "}
