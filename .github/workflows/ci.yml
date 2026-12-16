@@ -109,9 +109,10 @@ jobs:
           LOCALIANS_CONFIG_DIR: ${{ runner.temp }}/localians-config
         run: |
           set -u
+          version="$(node -p "require('./tunnel/cli/package.json').version")"
           app="$RUNNER_TEMP/clean-app" && mkdir -p "$app" && cd "$app" && echo '{}' > package.json
-          npm install --no-audit --no-fund "$RUNNER_TEMP/pack/localians-0.1.0.tgz"
-          test "$(npx --no-install localians --version)" = "0.1.0"
+          npm install --no-audit --no-fund "$RUNNER_TEMP/pack/localians-$version.tgz"
+          test "$(npx --no-install localians --version)" = "$version"
           npx --no-install localians --help | grep -q "npx localians share 3000"
           if [ "$RUNNER_OS" != "Windows" ]; then test -x "$(readlink -f node_modules/.bin/localians)"; fi
           set +e
